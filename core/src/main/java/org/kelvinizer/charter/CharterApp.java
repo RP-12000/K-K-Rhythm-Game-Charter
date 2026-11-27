@@ -27,6 +27,13 @@ public final class CharterApp extends ApplicationAdapter {
         void dispose();
     }
 
+    /**
+     * The editor's version (Kelvin 2026-11-22「直接调到2.5吧」, 2.3 before), = {@code projectVersion} in
+     * gradle.properties (the self-test checks it); the chart version is the game's ChartFormatV7.VERSION and moves
+     * on its own (「谱面版本不变啊，又没有新的元素」).
+     */
+    public static final String VERSION = "2.5";
+
     final Platform platform;
     Draw draw;
     Gfx g;

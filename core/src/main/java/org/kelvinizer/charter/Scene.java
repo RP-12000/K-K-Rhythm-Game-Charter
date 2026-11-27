@@ -14,13 +14,15 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 编辑器自己的三维换算：镜头在哪（看着原点）、谱面里的一点在预览上的哪里、鼠标底下的射线，轨道在某一拍的位置和朝向。
+ * 编辑器自己的三维换算：镜头在哪（看着原点）、谱面里的一点在预览上的哪里、鼠标底下的射线，轨道在某一拍的位置和朝向。屏幕不是 16:10
+ * 时平面谱面照游戏横向拉伸。
  * The editor's own 3D arithmetic for a v7 chart (Kelvin 2026-11-09 18:44): the camera P looks at the origin with +y
  * up (+z when it is straight above or below), the game's 11° field of view over the 1200-high frame, the editor's own
  * turn and zoom on top ({@link #look}); where a point of chart space (x right of the centre line, y up from the
  * frame's centre, z inward) shows on the preview ({@link #project}); the ray under a pixel ({@link #ray}); a lane's
  * frame at a beat ({@link #laneFrame}: its origin and the axes the shortest turn from straight down gives, as the
- * game's lanes have them) and where its keys are; ray tests against lanes and veils.
+ * game's lanes have them) and where its keys are; ray tests against lanes and veils. A flat chart on a screen not
+ * 16 : 10 is stretched as the game stretches it ({@link #sx}).
  */
 final class Scene {
     /**
@@ -67,6 +69,12 @@ final class Scene {
     /** Frame units → canvas pixels, and the frame's centre on the canvas. */
     float k = EditorScreen.K, cx = EditorScreen.PX + EditorScreen.PW * 0.5f,
         cy = EditorScreen.PY + EditorScreen.PH * 0.5f;
+    /**
+     * How much wider than tall the game shows the chart on the preview's screen ({@code Field.kx / ky}: a flat chart on
+     * a screen not 16 : 10 is stretched, Kelvin 2026-10-12; else 1). The eye sees chart point (x, y, z) as
+     * (sx·x, y, z); {@link #look} keeps the eye in chart space, so the ray tests work unchanged.
+     */
+    float sx = 1f;
     /** The eye, and the camera's right, up and forward axes. */
     final double[] eye = new double[3], r = new double[3], u = new double[3], f = new double[3];
     /** How far the editor's own move put the eye this frame, along the chart's axes ({@link #look}). */
@@ -132,6 +140,7 @@ final class Scene {
             moved[i] = move == null ? 0 : move[0] * r[i] + move[1] * u[i] + move[2] * f[i];
             eye[i] += moved[i];
         }
+        eye[0] /= sx;                                               // in chart space ({@link #sx})
     }
 
     /**
@@ -139,7 +148,7 @@ final class Scene {
      * (out unchanged)
      */
     boolean project(double x, double y, double z, float[] out, int o) {
-        double dx = x - eye[0], dy = y - eye[1], dz = z - eye[2];
+        double dx = (x - eye[0]) * sx, dy = y - eye[1], dz = z - eye[2];
         double zc = dx * f[0] + dy * f[1] + dz * f[2];
         if (zc < NEAR) return false;
         double xc = dx * r[0] + dy * r[1] + dz * r[2], yc = dx * u[0] + dy * u[1] + dz * u[2];
@@ -150,13 +159,14 @@ final class Scene {
 
     /** @return how far point (x, y, z) is in front of the eye along its view (negative behind it) */
     double depth(double x, double y, double z) {
-        return (x - eye[0]) * f[0] + (y - eye[1]) * f[1] + (z - eye[2]) * f[2];
+        return (x - eye[0]) * sx * f[0] + (y - eye[1]) * f[1] + (z - eye[2]) * f[2];
     }
 
     /** The direction (unit) of the ray from the eye through canvas pixel (sx, sy), into dir. */
     void ray(float sx, float sy, double[] dir) {
         double xc = (sx - cx) / (k * focal), yc = -(sy - cy) / (k * focal);
         for (int i = 0; i < 3; i++) dir[i] = f[i] + r[i] * xc + u[i] * yc;
+        dir[0] /= this.sx;                                          // in chart space (the field {@link #sx})
         norm(dir);
     }
 
@@ -261,7 +271,9 @@ final class Scene {
         return t0;
     }
 
-    /** The ray from the eye along dir against an ellipsoid centred at c with unit axes ax (3 × 3, rows), semi-axes e. */
+    /**
+     * The ray from the eye along dir against an ellipsoid centred at c with unit axes ax (3 × 3, rows), semi-axes e.
+     */
     double rayEllipsoid(double[] dir, double[] c, double[] ax, double[] e) {
         double a = 0, b = 0, cc = -1;
         for (int i = 0; i < 3; i++) {

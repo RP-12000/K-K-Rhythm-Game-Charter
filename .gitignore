@@ -173,3 +173,6 @@ Thumbs.db
 charter.properties
 ## Voice split cache (stems of the songs; music is not in the repository)
 /voices/
+
+## 导出的预览视频（太大，不进 git）
+预览视频/

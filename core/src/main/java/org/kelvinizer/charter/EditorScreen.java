@@ -1,5 +1,6 @@
 package org.kelvinizer.charter;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Cursor;
@@ -18,6 +19,7 @@ import org.kelvinizer.gameplay.Field;
 import org.kelvinizer.library.Difficulty;
 import org.kelvinizer.ui.Theme;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -78,13 +80,14 @@ final class EditorScreen implements CharterApp.View {
     /** Lays the preview and the timeline out around the line at {@code top} (kept where it can go). */
     static void layout(float top) {
         TL_TOP = Math.round(Math.max(TOP_MIN, Math.min(TOP_MAX, top)));
-        PH = TL_TOP - UNDER_PV - PY;
+        PH = (BIG ? (TAB ? Gfx.H : TL_BOTTOM) : TL_TOP) - UNDER_PV - PY;
         PW = PH * 1.6f;
         PX = PX0;
+        PR = BIG ? Gfx.W : TR;
         K = PW / 1920f;
         AB_Y = PY + PH + 8f;
         SB_Y = TAB ? AB_Y : TL_BOTTOM + 4f;
-        float sx = PX + PW, sw = TR - sx, both = CUBE_BOX + 8f + PV_BTN_W;
+        float sx = PX + PW, sw = PR - sx, both = CUBE_BOX + 8f + PV_BTN_W;
         SIDE = sw >= Math.max(CUBE_BOX, PV_BTN_W) + 24f;
         if (!SIDE) {                                                    // too narrow: over the preview's top right
             PV_COL_X = PX + PW - 12f - PV_BTN_W;
@@ -192,6 +195,25 @@ final class EditorScreen implements CharterApp.View {
     private float orbitX, orbitY;
     private boolean altPress, turning, twoTurning;
     static final float ORBIT_DEG = 0.25f;
+    /**
+     * 「Y轴反转」 under the view cube (白洛洛, sent by Kelvin 2026-11-18「希望视角调整那边可以上个Y轴反转」): a drag up or
+     * down turns the view the other way, on the cube, with two fingers and with Ctrl+Alt; kept between launches.
+     */
+    boolean invertY;
+    /** The editor's own settings kept between launches (libGDX preferences): 「Y轴反转」, 「对齐」. */
+    static final String PREFS = "kk-charter";
+    /**
+     * 「对齐」 in the 工具条 (白洛洛, sent by Kelvin 2026-11-18「一个轨道拖动的时候，一定条件下可以自动对齐到另一个轨道」
+     * 「可以自由开关」): a lane being moved, by a drag or by its arrows, takes another lane's x, y or z when that is within
+     * {@link #ALIGN_PX} on screen: lanes there at the playhead in the same group, along the axes the move changes and
+     * not along one seen end-on. Dashed lines in the axes' colours join the two while it holds; Alt moves freely.
+     */
+    boolean alignOn;
+    static final float ALIGN_PX = 10f;
+    /** While a lane is moved: its index, and by axis the index of the lane it is aligned to, else −1. */
+    int alignFrom = -1;
+    final int[] alignTo = {-1, -1, -1};
+    private final float[] w3 = new float[3];
     /** Shows the 坐标系 (the world's x, y and z axes from the origin) over the preview. */
     boolean axes = true;
     /**
@@ -199,6 +221,30 @@ final class EditorScreen implements CharterApp.View {
      * timeline and picked in the preview; off by default, as the old 时间轴假键. The game draws them either way.
      */
     boolean showFake;
+    /**
+     * 「显示：判定区」 (Kelvin 2026-11-21 13:44「让谱面编辑器那边加一个开关，显示判定区间」; 13:54 an editor tool only, the
+     * game shows none of it): the preview fades the lanes and inverts the colours where a press counts for the keys to
+     * judge now ({@link CharterPreview#setAreas}). Off by default, not saved.
+     */
+    boolean areas;
+    /**
+     * 「比例」 (Kelvin 2026-11-21 17:24「再加一个切换屏幕比例观感的，可以在不同比例下观看效果/编辑」): the screen the preview
+     * shows the game on ({@link #RATIOS}; 16 : 10 by default, not saved), fitted as the game fits it there
+     * ({@link CharterPreview#setScreen}); a screen of another shape shows inside the preview with bars round it.
+     */
+    int ratio = 2;
+    /**
+     * 「导出为预览视频」 (Kelvin 2026-11-22 18:35「加一个“导出为预览视频”的按钮，从开头3/2/1开始倒计时，可以选择屏幕比例」):
+     * the video being made at {@link #ratio}, a few pictures each frame ({@link #exportStep}); it owns the preview
+     * meanwhile.
+     */
+    private VideoExport export;
+    /** 「比例」's screens by name, and each as a screen in pixels whose world (at least 1920 × 1080) is whole. */
+    static final String[] RATIOS = {"4:3", "3:2", "16:10", "16:9", "2:1", "20:9"};
+    private static final int[] RATIO_W = {1600, 1800, 1920, 1920, 2160, 2400};
+    private static final int[] RATIO_H = {1200, 1200, 1200, 1080, 1080, 1080};
+    /** The game's screen on the preview ({@link #screenBox}): its rectangle and canvas pixels per world unit. */
+    private float boxX, boxY, boxW, boxH, boxK;
     /**
      * 「显示：编号 / 名称」 (Kelvin 2026-11-10 04:54「有点乱，显示的时候可以选择显示编号或者名称吧」): lanes labelled by
      * their 编号 instead of their names, in the preview and in the lane chips; names stay in the lane card.
@@ -227,6 +273,14 @@ final class EditorScreen implements CharterApp.View {
      */
     static float PV_COL_X, PV_COL_Y, CUBE_X, CUBE_Y;
     static boolean SIDE;
+    /**
+     * 「⛶ 大预览」 at the top of the button column (白洛洛, sent by Kelvin 2026-11-18「那个编辑演示场景在手机端上面积太小了…
+     * 可以尝试调大一点」): the inspector and the timeline put away, the preview as tall as the room down to the touch bar
+     * (the status bar on the desktop); 「⛶ 还原」 brings them back, the line where it was. The preview's strip ends at
+     * {@link #PR}: the inspector's left, else the canvas's right.
+     */
+    static boolean BIG;
+    static float PR;
     private static final String[] CUBE_LABELS = {"前", "后", "左", "右", "上", "下"};
     private final float[] cubePts = new float[8];
     private final double[] cubeW = new double[3];
@@ -246,8 +300,15 @@ final class EditorScreen implements CharterApp.View {
     boolean statsOpen;
     private static final float STATS_X = (TAB ? SB_X : TR) - 8f - StatsPanel.W, STATS_Y = TL_BOTTOM - 6f - StatsPanel.H;
 
-    // ---- this frame's lanes in the preview: their frames at the playhead, by index of the doc's lanes
+    // ---- this frame's lanes in the preview: their frames at the playhead, by index of the doc's lanes; each one is
+    // worked out the first time something asks for it, and kept while the playhead and the doc stay as they are
+    // (Kelvin 2026-11-20「现在预览也开始卡了」: a chart with thousands of lanes, most of them hidden at any beat,
+    // worked them all out every frame)
     private float[][] lfs = new float[0][];
+    private int[] lfStamp = new int[0];
+    private int lfNow, lfVer;
+    private float lfBeat;
+    private Doc lfDoc;
     private final double[] dir = new double[3], p3 = new double[3], q3 = new double[3];
     private final float[] pa = new float[2], pb2 = new float[2], quad = new float[16], hit2 = new float[2];
 
@@ -286,6 +347,8 @@ final class EditorScreen implements CharterApp.View {
         this.g = app.g;
         this.im = app.im;
         this.s = s;
+        invertY = Gdx.app.getPreferences(PREFS).getBoolean("invertY", false);
+        alignOn = Gdx.app.getPreferences(PREFS).getBoolean("align", false);
         pb = new Playback(app.platform);
         pb.load(s.song.audio);
         if (pb.durationMs() <= 0f) pb.setDurationMs((float) Math.max(30000.0, s.beatToMs(s.doc.lastBeat() + 8f)));
@@ -344,6 +407,7 @@ final class EditorScreen implements CharterApp.View {
 
     @Override
     public void frame(float dt) {
+        if (export != null) exportStep();
         if (voices != null && wantVoice != voice) followVoice();
         pb.update();
         if (!Double.isNaN(listenTo) && (!pb.playing() || pb.pos() >= listenTo)) {
@@ -355,9 +419,12 @@ final class EditorScreen implements CharterApp.View {
         double pos = pb.pos();
         beat = (float) s.msToBeat(pos);
         im.slashBeat = snap(beat);                                  // what "/" means in a 拍 field
-        if (pv.chart() != s.runtime) pv.setChart(s.runtime);
-        pv.setLive(!overlays, s.diff);
-        pv.seek(pos, dt, pb.playing());
+        if (export == null) {                                       // while exporting, the video's run is on it
+            if (pv.chart() != s.runtime) pv.setChart(s.runtime);
+            pv.setLive(!overlays, s.diff);
+            pv.setScreen(RATIO_W[ratio], RATIO_H[ratio]);
+            pv.seek(pos, dt, pb.playing());
+        }
         follow();
         syncPicks();
         keys();
@@ -375,12 +442,14 @@ final class EditorScreen implements CharterApp.View {
         }
         if (statsOpen) im.block(STATS_X, STATS_Y, StatsPanel.W, StatsPanel.H);
         preview();
-        timeline();
+        if (!BIG) timeline();
         rail();
         if (TAB) touchBar();
         else statusBar();
-        insp.draw();
-        curves.draw();
+        if (!BIG) {
+            insp.draw();
+            curves.draw();
+        }
         topBar();
         if (statsOpen) {
             stats.draw(g, s, STATS_X, STATS_Y);
@@ -489,9 +558,9 @@ final class EditorScreen implements CharterApp.View {
         else if (im.key(Input.Keys.ESCAPE) && layers.stripOn()) layers.closeStrip();
         else if (im.key(Input.Keys.ESCAPE) && statsOpen) statsOpen = false;
         else if (im.key(Input.Keys.ESCAPE) && !im.popupOpen()) {
-            if (!s.sel.isEmpty()) s.sel.clear();
-            else if (s.groupIn != 0) leaveGroup();
-            else tool = T_SELECT;
+            if (!s.sel.isEmpty()) deselectAll();                     // 全不选 (keys picked: inside a group too)
+            else if (s.groupIn != 0) leaveGroup();                   // as before: no keys, so out of the group
+            else { deselectAll(); tool = T_SELECT; }
         }
         if (im.alt) {                                               // Alt+← →: the selected keys a lane across
             if (im.key(Input.Keys.LEFT)) moveKeysLane(-1);
@@ -907,6 +976,25 @@ final class EditorScreen implements CharterApp.View {
         if (!s.sel.isEmpty()) insp.tab = Inspector.NOTE;
     }
 
+    /**
+     * 全不选 (Kelvin 2026-11-19「加一个"deselect all"一类的东西」): Esc, or the tablet's button beside 全选; nothing
+     * picked any more: keys, lanes, groups, a veil or curtain (one stays in an entered group).
+     */
+    void deselectAll() {
+        s.sel.clear();
+        s.laneSel = Session.NO_LANE;
+        s.groupSel = 0;
+        s.pickLanes.clear();
+        s.pickGroups.clear();
+        s.volSel = 0;
+    }
+
+    /** @return whether anything is picked that 全不选 lets go */
+    boolean anyPicked() {
+        return !s.sel.isEmpty() || s.laneSel != Session.NO_LANE || s.groupSel != 0 || !s.pickLanes.isEmpty()
+            || !s.pickGroups.isEmpty() || s.volSel != 0;
+    }
+
     void deleteSel() {
         if (s.sel.isEmpty()) return;
         s.mark();
@@ -1026,9 +1114,10 @@ final class EditorScreen implements CharterApp.View {
      */
     void cameraNode() {
         float t = snap(beat);
-        double d = Math.sqrt(sc.eye[0] * sc.eye[0] + sc.eye[1] * sc.eye[1] + sc.eye[2] * sc.eye[2]);
+        double ex = sc.eye[0] * sc.sx;                              // the eye as the view shows it (Scene.sx)
+        double d = Math.sqrt(ex * ex + sc.eye[1] * sc.eye[1] + sc.eye[2] * sc.eye[2]);
         float k = orbitZoom > 0f ? 1f / orbitZoom : 1f;
-        float[] p = {Math.round(sc.eye[0] * k * 100.0) / 100f, Math.round(sc.eye[1] * k * 100.0) / 100f,
+        float[] p = {Math.round(ex * k * 100.0) / 100f, Math.round(sc.eye[1] * k * 100.0) / 100f,
             Math.round(sc.eye[2] * k * 100.0) / 100f};
         if (!(d > 1.0)) return;
         Fn[] fs = {s.doc.camera.x, s.doc.camera.y, s.doc.camera.z};
@@ -1206,6 +1295,7 @@ final class EditorScreen implements CharterApp.View {
 
     @Override
     public void dispose() {
+        if (export != null) export.dispose();
         pb.dispose();
     }
 
@@ -1238,20 +1328,42 @@ final class EditorScreen implements CharterApp.View {
 
     /** @return lane {@code ix}'s frame at the playhead, or null when it is not there (no width) */
     private float[] frame(int ix) {
-        if (ix < 0 || ix >= lfs.length) return null;
-        float[] lf = lfs[ix];
+        if (ix < 0 || ix >= lfs.length || ix >= s.doc.lanes.size() || lfStamp[ix] == -lfNow) return null;
+        if (lfStamp[ix] != lfNow && s.doc.lanes.get(ix).w.at(lfBeat) == 0f) {
+            lfStamp[ix] = -lfNow;                                       // no width (known without its whole frame)
+            return null;
+        }
+        float[] lf = laneFrameAt(ix);
         return Math.abs(lf[Scene.W]) > 0.5f ? lf : null;
     }
 
-    /** Lane frames of every lane at the playhead (this frame). */
+    /** @return lane {@code ix}'s frame at the playhead (worked out once this frame), or null for no such lane */
+    private float[] laneFrameAt(int ix) {
+        if (ix < 0 || ix >= lfs.length || ix >= s.doc.lanes.size()) return null;
+        float[] lf = lfs[ix];
+        if (lfStamp[ix] != lfNow) {
+            Scene.laneFrame(s.doc.lanes.get(ix), lfBeat, lf);
+            lfStamp[ix] = lfNow;
+        }
+        return lf;
+    }
+
+    /** This frame's lanes: the group poses; the lane frames to be worked out again when the playhead or doc moved. */
     private void lanes() {
         Doc d = s.doc;
         Scene.groups(d.groups);
-        if (lfs.length != d.lanes.size()) {
+        boolean fresh = lfs.length != d.lanes.size();
+        if (fresh) {
             lfs = new float[d.lanes.size()][];
             for (int i = 0; i < lfs.length; i++) lfs[i] = new float[Scene.LF];
+            lfStamp = new int[lfs.length];
         }
-        for (int i = 0; i < lfs.length; i++) Scene.laneFrame(d.lanes.get(i), beat, lfs[i]);
+        if (fresh || d != lfDoc || s.version != lfVer || beat != lfBeat) {
+            lfNow = lfNow == Integer.MAX_VALUE ? 1 : lfNow + 1;
+            lfDoc = d;
+            lfVer = s.version;
+            lfBeat = beat;
+        }
     }
 
     /**
@@ -1375,10 +1487,14 @@ final class EditorScreen implements CharterApp.View {
     // ================================================================== preview: drawing and input
 
     private void preview() {
-        sc.k = K;                                                   // the line under the preview may have moved
-        sc.cx = PX + PW * 0.5f;
-        sc.cy = PY + PH * 0.5f;
-        g.rect(PX, PY, PW, PH, PV_BG);
+        screenBox();                                                // the line under the preview may have moved
+        sc.k = boxK * Field.ky();
+        sc.sx = Field.kx() / Field.ky();                            // 1 but for a flat chart off 16 : 10
+        sc.cx = boxX + boxW * 0.5f;
+        sc.cy = boxY + boxH * 0.5f;
+        boolean barred = boxW < PW || boxH < PH;
+        if (barred) g.rect(PX, PY, PW, PH, Gfx.BG);
+        g.rect(boxX, boxY, boxW, boxH, PV_BG);
         Doc d = s.doc;
         if (viewPreset >= 0) {
             orbitYaw = orbitPitch = 0f;
@@ -1386,14 +1502,14 @@ final class EditorScreen implements CharterApp.View {
         sc.look(d.camera, d.fov, beat, overlays ? orbitYaw : 0f, overlays ? orbitPitch : 0f, overlays ? orbitZoom : 1f,
             overlays ? viewPreset : -1, overlays ? viewMove : null);
         lanes();
-        im.pushClip(PX, PY, PW, PH);
+        im.pushClip(boxX, boxY, boxW, boxH);
         boolean real = s.runtime != null;
-        if (real) gamePicture();
+        if (real && export == null) gamePicture();
         boolean sceneOn = insp.tab == Inspector.SCENE;
-        boolean overUi = im.inside(PV_COL_X, PV_COL_Y, PV_BTN_W, overlays ? (sceneOn ? 204f : 174f) : 54f)
+        boolean overUi = im.inside(PV_COL_X, PV_COL_Y, PV_BTN_W, overlays ? (sceneOn ? 294f : 264f) : TAB ? 144f : 174f)
             || overlays && (im.inside(CUBE_X, CUBE_Y, CUBE_BOX, CUBE_BOX + 28f)
             || !SIDE && im.inside(PX + 12f, PY + 12f, 260f, 24f)) || scene.overStrip();
-        boolean inCanvas = im.hover(PX, PY, PW, PH) && !overUi && !curvesOver();
+        boolean inCanvas = im.hover(boxX, boxY, boxW, boxH) && !overUi && !curvesOver();
         if (inCanvas) sc.ray(im.mx, im.my, dir);
         Doc.DKey hot = inCanvas && drag == D_NONE && !sceneOn ? keyAt(im.mx, im.my) : null;
         int hotVol = inCanvas && drag == D_NONE && insp.tab == Inspector.VOLUME && hot == null ? volUnder() : 0;
@@ -1409,12 +1525,14 @@ final class EditorScreen implements CharterApp.View {
         if (overlays) keyGhosts();
         if (overlays) groupMark();
         if (overlays && (sceneOn || insp.tab == Inspector.LANE)) scene.draw(inCanvas && drag == D_NONE);
+        if (overlays) alignLines();
         if (overlays && placing() && inCanvas && drag == D_NONE && hot == null) ghost();
         if (d.lanes.isEmpty()) {
             g.text("还没有轨道：在右边「轨道」页新建", PX + PW * 0.5f, PY + PH * 0.5f, 14, Gfx.INK3, 1);
         }
         im.popClip();
         g.stroke(PX, PY, PW, PH, 6f, 1f, Gfx.LINE);
+        if (barred) g.stroke(boxX, boxY, boxW, boxH, 0f, 1f, Gfx.LINE);
         previewButtons(CUBE_X, CUBE_Y, PV_COL_X, PV_COL_Y);
         scene.strip();
         if (im.modalOpen()) return;
@@ -1451,13 +1569,34 @@ final class EditorScreen implements CharterApp.View {
         if (im.down && !altPress && !twoTurning) dragPreview();
     }
 
+    /**
+     * The game's screen ({@link #ratio}) on the preview: the world the preview shows, fitted into the preview's
+     * rectangle and centred there (16 : 10 fills it).
+     */
+    private void screenBox() {
+        float ww = pv.worldW(), wh = pv.worldH();
+        if (ww == 1920f && wh == 1200f) {
+            boxX = PX;
+            boxY = PY;
+            boxW = PW;
+            boxH = PH;
+            boxK = K;
+            return;
+        }
+        boxK = Math.min(PW / ww, PH / wh);
+        boxW = ww * boxK;
+        boxH = wh * boxK;
+        boxX = PX + (PW - boxW) * 0.5f;
+        boxY = PY + (PH - boxH) * 0.5f;
+    }
+
     private final Matrix4 pvMatrix = new Matrix4();
-    /** Rectangles of the game's world (y up, top at 1140) as clips of the screen: 实机's corner HUD. */
+    /** Rectangles of the game's world (y up, on 16 : 10 x 0 … 1920, top at 1140) as clips of the screen: 实机's HUD. */
     private final CharterPreview.Clip pvClip = new CharterPreview.Clip() {
         @Override
         public void push(float x0, float y0, float x1, float y1) {
-            float top = Field.WORLD_CY + Field.REF_H * 0.5f;
-            im.pushClip(PX + x0 * K, PY + (top - y1) * K, (x1 - x0) * K, (y1 - y0) * K);
+            float left = Field.CX - pv.worldW() * 0.5f, top = Field.WORLD_CY + pv.worldH() * 0.5f;
+            im.pushClip(boxX + (x0 - left) * boxK, boxY + (top - y1) * boxK, (x1 - x0) * boxK, (y1 - y0) * boxK);
         }
 
         @Override
@@ -1471,9 +1610,9 @@ final class EditorScreen implements CharterApp.View {
      * chart's camera, turned by the editor's view (the game turns its yaw the other way round) and zoomed alike.
      */
     private void gamePicture() {
-        // the game's world is the 1200 frame centred at y 540 (−60 … 1140): its bottom edge on the preview's
-        pvMatrix.set(app.cam.combined).translate(PX, Gfx.H - PY - PH, 0f).scale(K, K, 1f)
-            .translate(0f, Field.REF_H * 0.5f - Field.WORLD_CY, 0f);
+        // the game's world centred at (960, 540) (on 16 : 10 the 1200 frame, −60 … 1140): its corner on the screen's
+        pvMatrix.set(app.cam.combined).translate(boxX, Gfx.H - boxY - boxH, 0f).scale(boxK, boxK, 1f)
+            .translate(pv.worldW() * 0.5f - Field.CX, pv.worldH() * 0.5f - Field.WORLD_CY, 0f);
         g.batch.setProjectionMatrix(pvMatrix);
         float yaw = 0f, pitch = 0f;
         if (overlays && (viewPreset >= 0 || orbitYaw != 0f || orbitPitch != 0f)) {
@@ -1491,6 +1630,7 @@ final class EditorScreen implements CharterApp.View {
         pv.orbit(yaw, pitch);
         pv.zoom(overlays ? orbitZoom : 1f);
         pv.pan((float) sc.moved[0], (float) sc.moved[1], (float) sc.moved[2]);
+        pv.setAreas(areas);
         pv.draw(g.batch, 1f);
         if (!overlays) pv.drawCorners(g.batch, pvClip);
         pv.drawCurtains(g.batch);
@@ -1517,11 +1657,12 @@ final class EditorScreen implements CharterApp.View {
     /** Every lane that is there: its column's edges, its two faces brighter, its name under it. */
     private void drawLanes(int hotLane, boolean real) {
         Doc d = s.doc;
-        for (int i = 0; i < lfs.length; i++) {
-            float[] lf = frame(i);
-            if (lf == null) continue;
+        for (int i = 0; i < lfs.length && i < d.lanes.size(); i++) {
             Lane7 l = d.lanes.get(i);
             boolean on = l.id == s.laneSel || s.pickLanes.contains(l.id) || pickedGroup(l.g), hot = i == hotLane;
+            if (real && !on && !hot && laneHide) continue;              // the game draws it, names hidden: nothing
+            float[] lf = frame(i);
+            if (lf == null) continue;
             boolean out = s.groupIn != 0 && !d.within(l.g, s.groupIn);       // outside the entered group: faint
             if (real && !on && !hot) {                                  // the game draws it: its name only
                 Scene.at(lf, 0, lf[Scene.GND] - lf[Scene.GND_EXT], 0, p3, 0);
@@ -1563,6 +1704,7 @@ final class EditorScreen implements CharterApp.View {
     private void drawKeys(Doc.DKey hot, boolean real) {
         for (Doc.DKey dk : s.doc.keys) {
             Key7 k = dk.k;
+            if (real && dk != hot && (s.sel.isEmpty() || !s.sel.contains(dk.uid))) continue;   // the game draws it
             if (!Scene.keyShows(k, beat)) continue;
             boolean sel = s.sel.contains(dk.uid);
             Color c = keyColour(k);
@@ -1794,6 +1936,7 @@ final class EditorScreen implements CharterApp.View {
         boolean turned = orbitYaw != 0f || orbitPitch != 0f || orbitZoom != 1f || viewPreset >= 0 || moved;
         if (overlays) {
             String tag = "预览 · 第 " + String.format(Locale.ROOT, "%.2f", beat) + " 拍";
+            if (s.doc.hiddenAt(beat)) tag += " · 隐形全屏判定";
             if (viewPreset >= 0) tag += " · " + Scene.VIEW_NAMES[viewPreset];
             else if (orbitYaw != 0f || orbitPitch != 0f || orbitZoom != 1f) {
                 tag += " · 视角 " + Math.round(orbitYaw) + "° " + Math.round(orbitPitch) + "°"
@@ -1810,8 +1953,8 @@ final class EditorScreen implements CharterApp.View {
             }
             if (SIDE) {                                                 // in the strip: a line each, under its buttons
                 String[] parts = tag.split(" · ");
-                float y = Math.max(cubeY + CUBE_BOX + 26f, colY + (insp.tab == Inspector.SCENE ? 204f : 174f)) + 22f;
-                im.pushClip(PX + PW, PY, TR - PX - PW, PH);
+                float y = Math.max(cubeY + CUBE_BOX + 26f, colY + (insp.tab == Inspector.SCENE ? 294f : 264f)) + 22f;
+                im.pushClip(PX + PW, PY, PR - PX - PW, PH);
                 for (int i = 1; i < parts.length; i++) g.text(parts[i], cubeX, y + (i - 1) * 20f, 12, Gfx.INK3);
                 im.popClip();
             } else {
@@ -1820,7 +1963,9 @@ final class EditorScreen implements CharterApp.View {
                 g.text(tag, PX + 22f, PY + 24f, 12, Gfx.INK3);
             }
         }
-        float top = overlays ? colY : Math.min(colY, cubeY);            // 实机: no cube, the two buttons at the top
+        float top = overlays ? colY : Math.min(colY, cubeY);            // 实机: no cube, the buttons at the top
+        bigButton(colB, top);
+        top += 30f;
         // one column (Kelvin 2026-11-09 20:16「sync高亮和显示坐标系放在镜头节点下面」): 实机, 镜头节点, sync, 坐标系, 假键
         if (im.button("pv-view", colB, top, PV_BTN_W, 24f, "⇆ 实机", overlays ? Im.NORMAL : Im.ON, 12)) {
             overlays = !overlays;
@@ -1830,7 +1975,12 @@ final class EditorScreen implements CharterApp.View {
             Im.NORMAL, 12)) {
             pv.setSyncHint((pv.syncHint() + 1) % SYNC_LABELS.length);
         }
-        if (!overlays) return;
+        if (!overlays) {
+            areasButton(colB, top + 60f);
+            ratioButton(colB, top + 90f);
+            exportButton(colB, top + 120f);
+            return;
+        }
         if (im.button("pv-axes", colB, top + 90f, PV_BTN_W, 24f, "显示：坐标系 " + (axes ? "✓" : "×"), Im.NORMAL, 12)) {
             axes = !axes;
         }
@@ -1845,11 +1995,99 @@ final class EditorScreen implements CharterApp.View {
             else laneIds = true;
         }
         if (insp.tab == Inspector.SCENE) scene.gridButton(colB, top + 180f);
+        areasButton(colB, top + (insp.tab == Inspector.SCENE ? 210f : 180f));
+        ratioButton(colB, top + (insp.tab == Inspector.SCENE ? 240f : 210f));
         viewCube(cubeX, cubeY);
-        if (im.button("pv-home", cubeX + (CUBE_BOX - 64f) * 0.5f, cubeY + CUBE_BOX + 2f, 64f, 24f, "归位",
-            turned ? Im.NORMAL : Im.GHOST, 12)) {
-            homeView();
+        float hy = cubeY + CUBE_BOX + 2f;                               // under the cube: 归位, 「Y轴反转」
+        if (im.button("pv-home", cubeX, hy, 60f, 24f, "归位", turned ? Im.NORMAL : Im.GHOST, 12)) homeView();
+        if (im.button("pv-invy", cubeX + CUBE_BOX - 60f, hy, 60f, 24f, "Y轴反转", invertY ? Im.ON : Im.NORMAL, 12)) {
+            invertY = !invertY;
+            Gdx.app.getPreferences(PREFS).putBoolean("invertY", invertY).flush();
         }
+    }
+
+    /** 「显示：判定区」 ({@link #areas}): the last of the preview's button column, in both views. */
+    private void areasButton(float x, float y) {
+        if (im.button("pv-areas", x, y, PV_BTN_W, 24f, "显示：判定区 " + (areas ? "✓" : "×"), Im.NORMAL, 12)) {
+            areas = !areas;
+        }
+    }
+
+    /** 「比例」 ({@link #ratio}): under 「显示：判定区」, a list of the screens. */
+    private void ratioButton(float x, float y) {
+        ratio = im.dropdown("pv-ratio", x, y, PV_BTN_W, 24f, "比例 " + RATIOS[ratio], RATIOS, ratio);
+    }
+
+    /** 「导出为预览视频」 ({@link #export}): under 「比例」 on the 实机 page; not on a tablet (no ffmpeg there). */
+    private void exportButton(float x, float y) {
+        if (!TAB && im.button("pv-export", x, y, PV_BTN_W, 24f, "导出为预览视频", Im.NORMAL, 12)) askExport();
+    }
+
+    /** What the video will be and where it goes, then {@link #startExport}; how to get ffmpeg when it is missing. */
+    private void askExport() {
+        File ff = VideoExport.ffmpeg();
+        if (s.runtime == null) {
+            im.toast("这张谱还放不出来");
+        } else if (ff == null) {
+            im.open(new Im.Modal("需要 ffmpeg", "导出视频要用免费的 ffmpeg：在开始菜单打开「终端」，输入 winget install ffmpeg 回车，"
+                + "装好后重开编辑器再点导出。", new String[]{"好"}, (b, t) -> { }));
+        } else {
+            File out = VideoExport.target(s.song, s.diff, RATIOS[ratio]);
+            String msg = "比例 " + RATIOS[ratio] + "（" + VideoExport.width(RATIO_W[ratio], RATIO_H[ratio]) + " × "
+                + VideoExport.HEIGHT + "，每秒 " + VideoExport.FPS + " 帧，换比例先在「比例」里选）：开场 3、2、1 倒数，"
+                + "自动播放打完全谱到结尾横幅，带音乐和打击音。存到 " + out.getPath();
+            im.open(new Im.Modal("导出为预览视频", msg, new String[]{"导出", "取消"}, (b, t) -> {
+                if (b == 0) startExport(ff, out);
+            }));
+        }
+    }
+
+    private void startExport(File ffmpeg, File out) {
+        pb.pause();
+        VideoExport e = new VideoExport(ffmpeg, out, pv, g.batch, PV_BG, s.song, s.diff, s.runtime, RATIO_W[ratio],
+            RATIO_H[ratio], RATIOS[ratio], s.song.audio != null ? pb.durationMs() : 0.0);
+        export = e;
+        im.panel = () -> e.panel(im, g);
+    }
+
+    /** A few of the video's pictures (outside the editor's batch), then its window closes once it is over. */
+    private void exportStep() {
+        g.batch.end();
+        boolean going = export.step(30f);
+        app.vp.apply();
+        g.batch.setProjectionMatrix(app.cam.combined);
+        g.batch.begin();
+        if (going) return;
+        VideoExport e = export;
+        export = null;
+        im.panel = null;
+        e.dispose();
+        pv.endRun();
+        if (e.done()) {
+            im.open(new Im.Modal("预览视频导出好了", "存在 " + e.out.getPath(), new String[]{"打开文件夹", "好"}, (b, t) -> {
+                if (b == 0) app.platform.openFolder(e.out.getParentFile());
+            }));
+        } else if (e.error() != null) {
+            im.open(new Im.Modal("导出没有成功", e.error(), new String[]{"好"}, (b, t) -> { }));
+        } else {
+            im.toast("已取消导出");
+        }
+    }
+
+    /** 「⛶ 大预览」 / 「⛶ 还原」 ({@link #BIG}); the font has no ⛶, so its four corners are drawn before the words. */
+    private void bigButton(float x, float y) {
+        if (im.button("pv-big", x, y, PV_BTN_W, 24f, "", BIG ? Im.ON : Im.NORMAL, 12)) {
+            BIG = !BIG;
+            layout(TL_TOP);
+        }
+        String t = BIG ? "还原" : "大预览";
+        float x0 = x + (PV_BTN_W - 16f - g.width(t, 12)) * 0.5f + 5f, cy = y + 12f;
+        for (int i = 0; i < 4; i++) {
+            float sx = i % 2 == 0 ? -1f : 1f, sy = i < 2 ? -1f : 1f, px = x0 + sx * 5f, py = cy + sy * 5f;
+            g.line(px, py, px - sx * 3.5f, py, 1.5f, Gfx.INK1);
+            g.line(px, py, px, py - sy * 3.5f, 1.5f, Gfx.INK1);
+        }
+        g.text(t, x0 + 11f, cy, 12, Gfx.INK1);
     }
 
     /**
@@ -2012,7 +2250,7 @@ final class EditorScreen implements CharterApp.View {
      * Turns the edit view by a drag: {@code start} takes the press point; a view preset becomes the turn it shows,
      * so the drag goes on from there.
      */
-    private void orbitDrag(boolean start, float x, float y) {
+    void orbitDrag(boolean start, float x, float y) {
         if (start) {
             if (viewPreset >= 0) {                                      // go on from the preset's angles
                 double px = s.doc.camera.x.at(beat), py = s.doc.camera.y.at(beat), pz = s.doc.camera.z.at(beat);
@@ -2029,7 +2267,7 @@ final class EditorScreen implements CharterApp.View {
             return;
         }
         orbitYaw += (x - orbitX) * ORBIT_DEG;
-        orbitPitch = MathUtils.clamp(orbitPitch + (y - orbitY) * ORBIT_DEG, -180f, 180f);
+        orbitPitch = MathUtils.clamp(orbitPitch + (y - orbitY) * (invertY ? -ORBIT_DEG : ORBIT_DEG), -180f, 180f);
         orbitYaw = ((orbitYaw + 180f) % 360f + 360f) % 360f - 180f;
         orbitX = x;
         orbitY = y;
@@ -2131,7 +2369,7 @@ final class EditorScreen implements CharterApp.View {
             dUnpick = !adding() && l.id == s.laneSel;
             pickLane(l.id, adding());
             if (!adding()) s.sel.clear();
-            float[] lf = lfs[hotLane];                                  // its origin where its group takes it
+            float[] lf = laneFrameAt(hotLane);                          // its origin where its group takes it
             startMove(l.id, lf[Scene.O], lf[Scene.O + 1], lf[Scene.O + 2], D_LANE);
             dV0[0] = l.v.x.at(beat);
             dV0[1] = l.v.y.at(beat);
@@ -2217,6 +2455,7 @@ final class EditorScreen implements CharterApp.View {
                 Lane7 l = s.doc.lane(dId);
                 if (l == null) return;
                 fs = new Fn[]{l.v.x, l.v.y, l.v.z};
+                align(l, to, dV0, 7);
             } else if (drag == D_GROUP) {
                 Group7 gr = s.doc.group(dId);
                 if (gr == null) return;
@@ -2231,6 +2470,69 @@ final class EditorScreen implements CharterApp.View {
             for (int i = 0; i < 3; i++) if (fs[i].at(beat) != to[i]) Doc.setAt(fs[i], t, to[i]);
             moved = true;
             s.changed(true);
+        }
+    }
+
+    /**
+     * 「对齐」: snaps lane l's position {@code to} (its group's axes, about to be written; {@code from} where the move
+     * began) along the axes in {@code axes} (bit i: axis i) to the nearest other lane's within {@link #ALIGN_PX} on
+     * screen, and notes what it took in {@link #alignTo}.
+     */
+    void align(Lane7 l, float[] to, float[] from, int axes) {
+        Doc d = s.doc;
+        alignFrom = d.lanes.indexOf(l);
+        Arrays.fill(alignTo, -1);
+        if (!alignOn || im.alt || alignFrom < 0) return;
+        Group7.Pose p = Scene.pose(l.g);
+        if (p != null) p = p.at(beat);
+        float[] a = new float[2], b = new float[2], ppu = new float[3];
+        if (!onScreen(p, to, -1, a)) return;
+        float most = 0f;
+        for (int i = 0; i < 3; i++) {                                   // pixels a unit along each axis moves it
+            ppu[i] = onScreen(p, to, i, b) ? (float) Math.hypot(b[0] - a[0], b[1] - a[1]) / 100f : 0f;
+            most = Math.max(most, ppu[i]);
+        }
+        float tol = ALIGN_PX * (TAB ? 1.5f : 1f);
+        for (int i = 0; i < 3; i++) {
+            if ((axes & 1 << i) == 0 || Math.abs(to[i] - from[i]) < 0.5f || ppu[i] < 0.3f * most) continue;
+            float best = tol;
+            for (int j = 0; j < d.lanes.size(); j++) {
+                if (j == alignFrom || d.lanes.get(j).g != l.g || frame(j) == null) continue;
+                float px = Math.abs(axis(d.lanes.get(j), i) - to[i]) * ppu[i];
+                if (px < best) {
+                    best = px;
+                    alignTo[i] = j;
+                }
+            }
+            if (alignTo[i] >= 0) to[i] = axis(d.lanes.get(alignTo[i]), i);
+        }
+    }
+
+    /** @return lane m's x, y or z (i 0–2) at the playhead, in its group's axes */
+    private float axis(Lane7 m, int i) {
+        return (i == 0 ? m.v.x : i == 1 ? m.v.y : m.v.z).at(beat);
+    }
+
+    /** Projects point v (in the axes of pose p, null: the chart's), 100 further along axis i (−1: not moved). */
+    private boolean onScreen(Group7.Pose p, float[] v, int i, float[] out) {
+        float x = v[0] + (i == 0 ? 100f : 0f), y = v[1] + (i == 1 ? 100f : 0f), z = v[2] + (i == 2 ? 100f : 0f);
+        if (p == null) return sc.project(x, y, z, out, 0);
+        p.point(x, y, z, w3);
+        return sc.project(w3[0], w3[1], w3[2], out, 0);
+    }
+
+    /** 「对齐」's dashed lines, in the axes' colours, from the lane being moved to the lanes it is aligned to. */
+    private void alignLines() {
+        float[] a = alignFrom >= 0 ? frame(alignFrom) : null;
+        if (a == null || !sc.project(a[Scene.O], a[Scene.O + 1], a[Scene.O + 2], pa, 0)) return;
+        for (int i = 0; i < 3; i++) {
+            float[] b = alignTo[i] >= 0 ? frame(alignTo[i]) : null;
+            if (b == null || !sc.project(b[Scene.O], b[Scene.O + 1], b[Scene.O + 2], pb2, 0)) continue;
+            Color c = i == 0 ? AX_X : i == 1 ? AX_Y : AX_Z;
+            g.dashed(pa[0], pa[1], pb2[0], pb2[1], 2f, 8f, c, 0.9f);
+            g.disc(pb2[0], pb2[1], 4f, c, 0.9f);
+            g.text("xyz".charAt(i) + " 对齐 " + laneTag(s.doc.lanes.get(alignTo[i]).id), pb2[0] + 8f,
+                pb2[1] - 10f - i * 16f, 12, c);
         }
     }
 
@@ -2250,6 +2552,8 @@ final class EditorScreen implements CharterApp.View {
         layers.endDrag();
         scene.release();
         if (drag == D_LANE && !moved && dUnpick && im.released) s.laneSel = Session.NO_LANE;
+        alignFrom = -1;
+        Arrays.fill(alignTo, -1);
         if (drag == D_PV_START || drag == D_PV_END) previewTo(dPv0, dPv1);
         if ((drag == D_PAN) && !dPanMoved && im.released) seekBeat(snap((float) beatAtX(im.mx)));
         if (dMarked && drag != D_NONE) s.changed(false);
@@ -2395,6 +2699,10 @@ final class EditorScreen implements CharterApp.View {
             if (Math.floorMod(b, labelEvery) == 0) {
                 g.text(Integer.toString(b), x + 3f, R_RULER + RULER_H * 0.5f - 1f, 11, Gfx.INK3);
             }
+        }
+        for (float[] r : s.doc.hidden) {                                // 隐形全屏判定: under the ruler, editor only
+            float x0 = Math.max(TX, bx(r[0])), x1 = Math.min(TR, bx(r[1]));
+            if (x1 > x0) g.rect(x0, R_RULER + RULER_H - 4f, x1 - x0, 4f, Gfx.FX);
         }
         g.line(TX, R_RULER + RULER_H, TR, R_RULER + RULER_H, 1f, Gfx.LINE);
     }
@@ -2617,15 +2925,16 @@ final class EditorScreen implements CharterApp.View {
         if (im.button("t-undo", x, y, 60f, h, "撤销", Im.NORMAL, 14)) undo();
         if (im.button("t-redo", x + 66f, y, 60f, h, "重做", Im.NORMAL, 14)) redo();
         x += 138f;
-        if (im.button("t-copy", x, y, 56f, h, "复制", Im.NORMAL, 14)) copy(false);
-        if (im.button("t-paste", x + 62f, y, 56f, h, "粘贴", Im.NORMAL, 14)) paste();
-        if (im.button("t-del", x + 124f, y, 56f, h, "删除", Im.DANGER, 14)) {
+        if (im.button("t-copy", x, y, 50f, h, "复制", Im.NORMAL, 14)) copy(false);
+        if (im.button("t-paste", x + 56f, y, 50f, h, "粘贴", Im.NORMAL, 14)) paste();
+        if (im.button("t-del", x + 112f, y, 50f, h, "删除", Im.DANGER, 14)) {
             if (insp.tab == Inspector.VOLUME && s.volSel != 0) deleteVol();
             else deleteSel();
         }
-        if (im.button("t-all", x + 186f, y, 56f, h, "全选", Im.NORMAL, 14)) selectAll();
-        if (im.button("t-multi", x + 248f, y, 56f, h, "多选", multi ? Im.ON : Im.NORMAL, 14)) multi = !multi;
-        x += 316f;
+        if (im.button("t-all", x + 168f, y, 50f, h, "全选", Im.NORMAL, 14)) selectAll();
+        if (im.button("t-none", x + 224f, y, 56f, h, "全不选", anyPicked() ? Im.NORMAL : Im.GHOST, 14)) deselectAll();
+        if (im.button("t-multi", x + 286f, y, 50f, h, "多选", multi ? Im.ON : Im.NORMAL, 14)) multi = !multi;
+        x += 348f;
         if (im.button("t-prev", x, y, 40f, h, "◀", Im.NORMAL, 14)) stepTime(-1);
         if (im.button("t-next", x + 46f, y, 40f, h, "▶", Im.NORMAL, 14)) stepTime(1);
         keyButton(x + 92f, y, 104f, h);
@@ -2729,7 +3038,7 @@ final class EditorScreen implements CharterApp.View {
             x = keycap(x, "Tab", "天面/底面");
             x = keycap(x, "Ctrl+Alt+拖", "转视角");
         }
-        keycap(x, "K", "关键帧");
+        x = keycap(x, "K", "关键帧");
         String right;
         Lane7 l = s.doc.lane(s.laneSel);
         if (insp.tab == Inspector.SCENE && scene.arrayOn) {
@@ -2741,6 +3050,8 @@ final class EditorScreen implements CharterApp.View {
         } else {
             right = "共 " + s.doc.keys.size() + " 个键" + (s.sel.isEmpty() ? "" : " · 已选 " + s.sel.size());
         }
+        float escW = g.width("Esc", 12) + 26f + g.width("全不选", 12);         // 全不选, when it fits
+        if (!scene.arrayOn && x + escW + 12f < TR - 74f - g.width(right, 12)) keycap(x, "Esc", "全不选");
         g.text(right, TR - 74f, TL_BOTTOM + 14f, 12, Gfx.INK3, 2);
         if (im.button("stats", SB_X, SB_Y, SB_W, SB_H, "统计", statsOpen ? Im.ON : Im.NORMAL, 12)) {
             statsOpen = !statsOpen;

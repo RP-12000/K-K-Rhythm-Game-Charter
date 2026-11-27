@@ -98,7 +98,8 @@ final class Checks {
         add(hidden, "判定时轨道宽为 0（还没出现或已经消失）");
         add(stack, "同一轨道同一面同一拍叠着（每个要一根手指）");
         add(away, "判定时不在判定面上（h ≠ 0）");
-        Item mineStart = new Item(WARN, "");                           // 水雷 m before its first segment is that segment's start
+        // 水雷 m before its first segment is that segment's start
+        Item mineStart = new Item(WARN, "");
         int mines = 0;
         for (Lane7 l : d.lanes) {
             if (!(l.m.at(-1e6f) > 0f)) continue;

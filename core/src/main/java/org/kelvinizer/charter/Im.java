@@ -218,8 +218,8 @@ public final class Im extends InputAdapter {
         keys.addAll(rawKeys);
         rawKeys.clear();
         stepRepeat(heldKey(), delta);
-        ctrl = testCtrl || Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT) || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT)
-            || Gdx.input.isKeyPressed(Input.Keys.SYM);
+        ctrl = testCtrl || Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
+            || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT) || Gdx.input.isKeyPressed(Input.Keys.SYM);
         shift = testShift || Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
             || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
         alt = testAlt || Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
@@ -801,7 +801,9 @@ public final class Im extends InputAdapter {
                 switch (k) {
                     case Input.Keys.A: selectAll(); continue;
                     case Input.Keys.C:
-                        if (hasSelection()) Gdx.app.getClipboard().setContents(buf.substring(selectionStart(), selectionEnd()));
+                        if (hasSelection()) {
+                            Gdx.app.getClipboard().setContents(buf.substring(selectionStart(), selectionEnd()));
+                        }
                         continue;
                     case Input.Keys.X:
                         if (hasSelection()) {
@@ -845,11 +847,15 @@ public final class Im extends InputAdapter {
                     case Input.Keys.END: setCaret(buf.length(), shift); preferredColumn = -1; continue;
                     case Input.Keys.BACKSPACE:
                         if (hasSelection()) { pushTextUndo(); deleteSelection(); }
-                        else if (caret > 0) { pushTextUndo(); buf.delete(wordLeft(caret), caret); caret = wordLeft(caret); }
+                        else if (caret > 0) {
+                            pushTextUndo(); buf.delete(wordLeft(caret), caret); caret = wordLeft(caret);
+                        }
                         preferredColumn = -1; continue;
                     case Input.Keys.FORWARD_DEL:
                         if (hasSelection()) { pushTextUndo(); deleteSelection(); }
-                        else if (caret < buf.length()) { pushTextUndo(); int end = wordRight(caret); buf.delete(caret, end); }
+                        else if (caret < buf.length()) {
+                            pushTextUndo(); int end = wordRight(caret); buf.delete(caret, end);
+                        }
                         preferredColumn = -1; continue;
                     default:
                 }
@@ -864,7 +870,8 @@ public final class Im extends InputAdapter {
                     else if (caret < buf.length()) { pushTextUndo(); buf.deleteCharAt(caret); }
                     preferredColumn = -1; break;
                 case Input.Keys.LEFT:
-                    setCaret(hasSelection() && !shift ? selectionStart() : caret - 1, shift); preferredColumn = -1; break;
+                    setCaret(hasSelection() && !shift ? selectionStart() : caret - 1, shift);
+                    preferredColumn = -1; break;
                 case Input.Keys.RIGHT:
                     setCaret(hasSelection() && !shift ? selectionEnd() : caret + 1, shift); preferredColumn = -1; break;
                 case Input.Keys.UP:
@@ -874,7 +881,8 @@ public final class Im extends InputAdapter {
                 case Input.Keys.HOME:
                     setCaret(ctrl ? 0 : multiline ? lineStart(buf, caret) : 0, shift); preferredColumn = -1; break;
                 case Input.Keys.END:
-                    setCaret(ctrl ? buf.length() : multiline ? lineEnd(buf, caret) : buf.length(), shift); preferredColumn = -1; break;
+                    setCaret(ctrl ? buf.length() : multiline ? lineEnd(buf, caret) : buf.length(), shift);
+                    preferredColumn = -1; break;
                 case Input.Keys.ENTER:
                 case Input.Keys.NUMPAD_ENTER:
                     if (multiline && !ctrl) {

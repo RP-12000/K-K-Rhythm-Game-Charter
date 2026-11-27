@@ -12,7 +12,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * 分层时间轴（Kelvin 2026-11-11 16:15「我要它有点像3D动画制作的那种」，16:39「基本可以」）：总览一行，然后镜头、无轨键、每条轨道、每个漩涡和水帘各一层；
@@ -66,6 +68,22 @@ final class Layers {
     private final HashMap<Integer, ArrayList<Doc.DKey>> byLane = new HashMap<>();
     private final ArrayList<Doc.DKey> free = new ArrayList<>();
     private final HashSet<Integer> selLanes = new HashSet<>();
+
+    // ---- keys by lane, lane texts and who is in which group: kept while the doc (and 假键 shown) stays the same
+    // (Kelvin 2026-11-20「现在预览也开始卡了」: with thousands of lanes and keys, rebuilt each frame they cost)
+    private Doc bDoc;
+    private int bVer = -1, bKeys = -1, bLanes = -1;
+    private boolean bFake;
+    private final Set<Doc.DKey> freeSet = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+    /** Per lane id: its label, the right text, its layer ("l" + id) and the id as text. */
+    private final HashMap<Integer, String[]> laneText = new HashMap<>();
+    private final HashMap<Integer, ArrayList<Lane7>> lanesIn = new HashMap<>();
+    private final HashMap<Integer, ArrayList<Group7>> groupsIn = new HashMap<>();
+    private final ArrayList<Lane7> topLanes = new ArrayList<>();
+    private static final ArrayList<Lane7> NO_LANES = new ArrayList<>();
+    private static final ArrayList<Group7> NO_GROUPS = new ArrayList<>();
+    /** 搜索轨道 as lower case, once per frame. */
+    private String findLc = "";
 
     // ---- what was selected last frame: a change opens and shows its layer
     private int seenLane = Session.NO_LANE, seenKey, seenVol, seenGroup;
@@ -154,13 +172,27 @@ final class Layers {
         return l;
     }
 
-    private void build() {
+    /** Keys by lane, the free keys, lane texts and group members, again only when the doc changed. */
+    private void bucket() {
         Session s = ed.s;
         Doc d = s.doc;
-        rows.clear();
+        if (d == bDoc && s.version == bVer && d.keys.size() == bKeys && d.lanes.size() == bLanes
+            && ed.showFake == bFake) {
+            return;
+        }
+        bDoc = d;
+        bVer = s.version;
+        bKeys = d.keys.size();
+        bLanes = d.lanes.size();
+        bFake = ed.showFake;
         lanes.clear();
         byLane.clear();
         free.clear();
+        freeSet.clear();
+        laneText.clear();
+        lanesIn.clear();
+        groupsIn.clear();
+        topLanes.clear();
         for (Lane7 l : d.lanes) lanes.put(l.id, l);
         for (Doc.DKey k : d.keys) {
             if (ed.hiddenFake(k)) continue;
@@ -176,13 +208,32 @@ final class Layers {
             } else if (lanes.containsKey(k.k.lane)) keysOf(k.k.lane).add(k);
             else free.add(k);
         }
+        freeSet.addAll(free);
+        HashSet<Integer> groupIds = new HashSet<>();
+        for (Group7 gr : d.groups) groupIds.add(gr.id);
+        for (Group7 gr : d.groups) groupsIn.computeIfAbsent(gr.p, x -> new ArrayList<>()).add(gr);
+        for (Lane7 l : d.lanes) {
+            String nm = d.names.get(l.id);
+            laneText.put(l.id, new String[]{nm != null ? nm : "轨道 " + l.id, nm != null ? "轨道 " + l.id : "",
+                "l" + l.id, String.valueOf(l.id)});
+            if (l.g != 0 && groupIds.contains(l.g)) lanesIn.computeIfAbsent(l.g, x -> new ArrayList<>()).add(l);
+            else topLanes.add(l);
+        }
+    }
+
+    private void build() {
+        Session s = ed.s;
+        Doc d = s.doc;
+        rows.clear();
+        bucket();
+        findLc = find.trim().toLowerCase(Locale.ROOT);
         selLanes.clear();
         boolean freeSel = false;
         if (s.laneSel != Session.NO_LANE) selLanes.add(s.laneSel);
         for (Doc.DKey k : s.selected()) {
             if (k.k.kind.spans()) for (int id : k.k.lanes) selLanes.add(id);
             else selLanes.add(k.k.lane);
-            if (free.contains(k)) freeSel = true;
+            if (!freeSel && freeSet.contains(k)) freeSel = true;
         }
         float y = top() - scroll;
         Keyframes.Group[] cam = Keyframes.camera(d);
@@ -202,7 +253,7 @@ final class Layers {
             for (Lane7 l : d.lanes) y = laneLayer(y, l, 0, one);
         } else {                                                        // groups first, each with what is in it
             for (Group7 gr : d.groups) if (d.parentOf(gr.id) == 0) y = groupLayer(y, gr, 0, one, true);
-            for (Lane7 l : d.lanes) if (d.group(l.g) == null) y = laneLayer(y, l, 0, one);
+            for (Lane7 l : topLanes) y = laneLayer(y, l, 0, one);
         }
         for (int i = 0; i < d.vols.size(); i++) {
             Doc.DVol v = d.vols.get(i);
@@ -232,12 +283,11 @@ final class Layers {
 
     /** Lane l's layer at {@code depth}, and its rows when it is open. */
     private float laneLayer(float y, Lane7 l, int depth, Doc.DKey one) {
-        String nm = ed.s.doc.names.get(l.id);
-        String label = nm != null ? nm : "轨道 " + l.id;
-        if (!passes(label, String.valueOf(l.id), selLanes.contains(l.id))) return y;
-        y = layer(y, LANE, l.id, "l" + l.id, label, nm != null ? "轨道 " + l.id : "");
+        String[] t = laneText.get(l.id);
+        if (!passes(t[0], t[3], selLanes.contains(l.id))) return y;
+        y = layer(y, LANE, l.id, t[2], t[0], t[1]);
         rows.get(rows.size() - 1).depth = depth;
-        if (!open.contains("l" + l.id)) return y;
+        if (!open.contains(t[2])) return y;
         y = keyRows(y);
         y = numRows(y, Keyframes.lane(l), false);
         if (one != null && one.on(l.id)) y = numRows(y, Keyframes.key(one.k), true);
@@ -257,15 +307,17 @@ final class Layers {
         if (!open.contains("g" + gr.id)) return y;
         y = numRows(y, Keyframes.group(gr), false);
         if (!members || depth > 16) return y;                           // a ring (the reader breaks them) ends
-        for (Group7 h : d.groups) if (h != gr && h.p == gr.id) y = groupLayer(y, h, depth + 1, one, true);
-        for (Lane7 l : d.lanes) if (l.g == gr.id) y = laneLayer(y, l, depth + 1, one);
+        for (Group7 h : groupsIn.getOrDefault(gr.id, NO_GROUPS)) {
+            if (h != gr) y = groupLayer(y, h, depth + 1, one, true);
+        }
+        for (Lane7 l : lanesIn.getOrDefault(gr.id, NO_LANES)) y = laneLayer(y, l, depth + 1, one);
         return y;
     }
 
     /** @return whether a layer called {@code label} (or {@code id}) is listed: 只看选中 and 搜索轨道 */
     private boolean passes(String label, String id, boolean selected) {
         if (onlySel && !selected) return false;
-        String f = find.trim().toLowerCase(Locale.ROOT);
+        String f = findLc;
         return f.isEmpty() || label.toLowerCase(Locale.ROOT).contains(f) || id.equals(f) || id.startsWith(f);
     }
 

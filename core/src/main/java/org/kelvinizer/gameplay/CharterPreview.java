@@ -1,8 +1,11 @@
 package org.kelvinizer.gameplay;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.OrthographicCamera;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
+import com.badlogic.gdx.graphics.g2d.TextureRegion;
+import com.badlogic.gdx.math.MathUtils;
 import com.badlogic.gdx.math.Matrix4;
 import org.kelvinizer.elements.Channels;
 import org.kelvinizer.elements.Chart;
@@ -23,16 +26,20 @@ import java.util.Arrays;
 
 /**
  * 谱面编辑器的预览：用游戏自己的引擎（自动播放）和渲染器，在任意时刻画出谱面，和游戏里看到的一样（编辑时也是游戏的 3D 视角）；
- * 「实机」时再加上游戏的 HUD 和打击特效，和游戏里的自动游玩一样（不画暂停键，没有打击音）。
+ * 「实机」时再加上游戏的 HUD 和打击特效，和游戏里的自动游玩一样（不画暂停键，没有打击音）。也可以换成别的屏幕比例，照游戏在那种屏幕上的适配来画。
+ * 导出预览视频时，照游戏从开场的 3、2、1 倒计时一直放到结尾的横幅。
  * The chart editor's preview: draws a chart at any song time with the game's own engine (autoplay)
  * and renderers, so it looks exactly like a perfect run in the game. It lives in this package
  * because the renderers are package-private. The field is fitted to a 16 : 10 screen, the game's
- * 1920 × 1200 reference frame (Kelvin 2026-10-19), so the preview shows that frame unstretched.
+ * 1920 × 1200 reference frame (Kelvin 2026-10-19), so the preview shows that frame unstretched; {@link #setScreen}
+ * shows the game on another screen, fitted as the game fits it there (Kelvin 2026-11-21 17:24).
  * Live ({@link #setLive}, 实机, Kelvin 2026-10-27) it also shows what the game's autoplay run shows: the HUD
  * ({@link GameplayHud}: combo, AUTOPLAY, judgement word, score, progress bar, difficulty chip, title and time, without
  * the pause control) and the hit effects ({@link HitFx}, {@link FeedbackLayer}, the field's ripples), fed as
  * {@code GameplayScreen} feeds them, with the game's default settings and no hit sounds. The curtains (水帘) are
- * drawn last, over everything, by {@link #drawCurtains}, in both modes.
+ * drawn last, over everything, by {@link #drawCurtains}, in both modes. For a preview video {@link #beginRun} plays a
+ * run as the game does from its start: the start countdown, the lanes' and the HUD's intro and the end banner
+ * (Kelvin 2026-11-22 18:35).
  */
 public final class CharterPreview {
     /** The HUD's entrance (slide-in) has always ended. */
@@ -56,6 +63,8 @@ public final class CharterPreview {
     private final HitFx fx;
     private final FeedbackLayer feedback;
     private final GameplayHud hud;
+    /** The HUD's glitch text, shared with {@link #run}. */
+    private final GlitchText glitch;
     /** Records the HUD's text so each font page is one draw call (as the game screen). */
     private final DeferredBatch text = new DeferredBatch();
     /** The game's defaults: what a new player's autoplay run shows. */
@@ -65,7 +74,7 @@ public final class CharterPreview {
     private final View3D view = new View3D();
     /** A chart format v7 chart's veils and curtains, worked out through the view each frame (game 7.222). */
     private final Volumes7 volumes = new Volumes7();
-    /** The preview's world as the game's flat camera sees it: 1920 × 1200 centred at (960, 540). */
+    /** The preview's world as the game's flat camera sees it, centred at (960, 540): 1920 × 1200 on 16 : 10. */
     private final OrthographicCamera frame = new OrthographicCamera(1920f, 1200f);
     /** While the view is on: the preview's own (flat) projection, the frame's screen onto it, the view's own matrix. */
     private final Matrix4 shown = new Matrix4(), toShown = new Matrix4(), own = new Matrix4();
@@ -100,8 +109,36 @@ public final class CharterPreview {
     private final float[] basePt = new float[2];
     /** Where {@link #sinkFx} puts a hit effect. */
     private final float[] fxPt = new float[2];
+    /** The shared drawing helper ({@link #drawAreas} fills with its white). */
+    private final Draw draw;
+    /**
+     * 「显示：判定区」 (Kelvin 2026-11-21 13:44「显示判定区间，也就是这个三维轨道投影到二维平面上可供点击的区间」, 13:45
+     * 「用反色矩形，然后淡化所有轨道，突出按键」, 13:54 the game itself shows none of it): {@link #draw} fades the lanes,
+     * keeps the keys as they are and inverts the colours where a press counts ({@link #drawAreas}).
+     */
+    private boolean areas;
+    /** How much of their look the lanes keep while {@link #areas} shows. */
+    private static final float AREA_FADE = 0.3f;
+    /** How much the colours are inverted where only the game's widening ({@link View3D#PRESS_REACH}) reaches. */
+    private static final float REACH_INVERT = 0.4f;
+    /** The lanes' look this {@link #draw}: {@link #AREA_FADE} while {@link #areas} shows, else 1. */
+    private float laneA = 1f;
+    /**
+     * The game's screen the preview shows, in pixels (Kelvin 2026-11-21 17:24「再加一个切换屏幕比例观感的，可以在不同比例下观看
+     * 效果/编辑」): 1920 × 1200 is 16 : 10; {@link #fit} fits the world and the field to it as the game does.
+     */
+    private int screenW = 1920, screenH = 1200;
+    /**
+     * While a preview video is made ({@link #beginRun}, Kelvin 2026-11-22 18:35「导出为预览视频…从开头3/2/1开始倒计时」): the
+     * game's start countdown and end banner, the song time its run ends at and the seconds since the run started (the
+     * lanes' and the HUD's intro, GameplayScreen's {@code introT}); NaN when no video is made.
+     */
+    private RunOverlay run;
+    private double runEndMs;
+    private float introT = Float.NaN;
 
     public CharterPreview(Draw draw) {
+        this.draw = draw;
         fit();
         field = new FieldRenderer(draw);
         notes = new NoteRenderer(draw);
@@ -111,11 +148,36 @@ public final class CharterPreview {
         curtains = new VeilRenderer(draw, true);
         fx = new HitFx(draw);
         feedback = new FeedbackLayer(draw);
-        hud = new GameplayHud(fonts, draw, new GlitchText(fonts, draw), feedback);
+        glitch = new GlitchText(fonts, draw);
+        hud = new GameplayHud(fonts, draw, glitch, feedback);
         engine.clock().setTimeSource(() -> fakeNanos);
         engine.clock().attach(null, 0f, false);
         // the run never finishes: 实机 plays the chart without the editor's sentinel and goes on past its last note
         engine.setFinishDelayMs(1e9f);
+    }
+
+    /** Shows or hides where presses count ({@link #areas}) from the next {@link #draw}. */
+    public void setAreas(boolean on) {
+        areas = on;
+    }
+
+    /** Shows the game on a {@code w × h} screen ({@link #screenW}); the run restarts at the next {@link #seek}. */
+    public void setScreen(int w, int h) {
+        if (w == screenW && h == screenH || w <= 0 || h <= 0) return;
+        screenW = w;
+        screenH = h;
+        fit();
+        engineMs = Double.NaN;
+    }
+
+    /** @return the width of the world the preview shows (world units, centred at x 960; 1920 on 16 : 10) */
+    public float worldW() {
+        return frame.viewportWidth;
+    }
+
+    /** @return the height of the world the preview shows (world units, centred at y 540; 1200 on 16 : 10) */
+    public float worldH() {
+        return frame.viewportHeight;
     }
 
     /** @return how notes that share their beat are marked, as the game's {@link Settings#syncHint}. */
@@ -167,12 +229,15 @@ public final class CharterPreview {
     public void seek(double ms, float dt, boolean playing) {
         if (chart == null) return;
         boolean jump = Double.isNaN(engineMs) || ms < engineMs - 0.01 || engine.isFinished();
+        // the same moment as the last frame (parked while editing): the run stays as it is, nothing to work out again
+        // (Kelvin 2026-11-20「现在预览也开始卡了」: every lane was laid out again each frame)
+        boolean still = !jump && ms == engineMs;
         if (jump) restart(ms);
         // a click on the timeline or a move while paused: the notes passed on the way were not hit just now
         else jump = ms - engineMs > JUMP_MS || !playing && Math.abs(ms - engineMs) > 0.5;
         double now = engine.clock().nowMs();
         if (ms > now) fakeNanos += (long) ((ms - now) * 1e6);
-        engine.update();
+        if (!still) engine.update();
         engineMs = ms;
         while (engine.pollEvent(ev)) {
             if (!playing || jump) continue;
@@ -181,6 +246,7 @@ public final class CharterPreview {
         }
         float d = playing ? dt : 0f;
         runTime += d;
+        if (running()) introT += d;
         if (live) {
             if (jump) clearFx();
             moveHoldFx();
@@ -195,12 +261,16 @@ public final class CharterPreview {
     }
 
     /**
-     * Fits the field to the world of a 16 : 10 screen: 1920 × 1200 centred at (960, 540), so world y is
-     * reference y − 60 and the renderers' screen edges (−60 … 1140) are the frame's.
+     * Fits the world and the field to the game's screen {@link #screenW} × {@link #screenH} as GameplayScreen does: the
+     * world at least 1920 × 1080 centred at (960, 540) ({@code Ui.onResize}), the field stretched to it, a scene in
+     * space ({@link Chart#spatial}) in proportion. On 16 : 10 that is 1920 × 1200, so world y is reference y − 60 and
+     * the renderers' screen edges (−60 … 1140) are the frame's.
      */
-    private static void fit() {
-        Ui.onResizeIfChanged(1920, 1200);
-        Field.fit(Ui.worldW(), Ui.worldH());
+    private void fit() {
+        Ui.onResizeIfChanged(screenW, screenH);
+        Field.fit(Ui.worldW(), Ui.worldH(), chart != null && chart.spatial());
+        frame.viewportWidth = Ui.worldW();
+        frame.viewportHeight = Ui.worldH();
     }
 
     private void restart(double ms) {
@@ -403,7 +473,7 @@ public final class CharterPreview {
     }
 
     /**
-     * Draws the field, notes and veils in world coordinates (the 1920 × 1200 frame, y from −60 to 1140) with
+     * Draws the field, notes and veils in world coordinates (on 16 : 10 the 1920 × 1200 frame, y from −60 to 1140) with
      * {@code batch}, which must be begun with the projection already set (DESIGN §5.1 order); live, also the HUD
      * beneath the notes and the hit effects ({@link #drawCorners} draws the rest of the HUD).
      *
@@ -417,12 +487,13 @@ public final class CharterPreview {
         trails.setQuality(HitFx.QUALITY_HIGH);
         wash.setStyle(false, HitFx.QUALITY_HIGH);
         trails.prepare(engine, wash.quadsBound());
+        laneA = areas ? AREA_FADE : 1f; // the columns, mother planes, seas and separators fade; the keys stay
         // the game's 3D view (finite lanes always, else off the default) the game's way, editing too: the field and the
         // notes through it, 实机's HUD flat
         boolean v3 = (live || edit3D) && begin3D(batch);
         drawn3D = v3;
         field.setSpace(v3 ? view : null); // moved columns' depth, as GameplayScreen (game 7.210)
-        field.drawUnder(engine, zoneK, 1f);
+        field.drawUnder(engine, zoneK, laneA * intro());
         if (!v3) field.drawSeas(engine, NoteShapes.songSeconds(engine)); // in 3D drawn behind, with the columns
         wash.draw(engine);
         // the veils cover the field and notes, beneath the hit effects; live, the HUD beneath the notes stays above the
@@ -442,9 +513,9 @@ public final class CharterPreview {
         if (v3) flat(batch);
         boolean clipped = live && veiled && veils.clipBegin(batch, false);
         if (live) {
-            hud.drawUnder(batch, SETTLED, runTime, true);
+            hud.drawUnder(batch, hudT(), runTime, true);
             text.start(batch);
-            hud.setCentreCover(0f);
+            hud.setCentreCover(running() ? run.bannerCover(engine.judgeMs(), runEndMs) : 0f);
             hud.drawUnderText(text, engine, runTime, true);
             feedback.drawText(text, fonts, runTime);
             if (clipped) {
@@ -455,7 +526,7 @@ public final class CharterPreview {
             }
         }
         if (v3) deep(batch);
-        field.drawLines(engine, runTime, 1f);
+        field.drawLines(engine, runTime, running() ? introT : 1f);
         notes.drawBands(engine, runTime);
         trails.draw(engine);
         notes.draw(engine, runTime);
@@ -478,12 +549,16 @@ public final class CharterPreview {
             if (clipped) {
                 if (v3) batch.setProjectionMatrix(shown); // the HUD again inside, flat (GameplayScreen.drawVeils)
                 if (veils.clipBegin(batch, true)) {
-                    hud.drawUnder(batch, SETTLED, runTime, true);
+                    hud.drawUnder(batch, hudT(), runTime, true);
                     text.replay();
                     veils.clipEnd(batch);
                 }
                 if (v3) batch.setProjectionMatrix(view.combined());
             }
+        }
+        if (running()) { // the end banner's scrim over the notes (GameplayScreen)
+            if (v3) flat(batch);
+            run.drawBannerScrim(engine.judgeMs(), runEndMs);
         }
         int src = batch.getBlendSrcFunc();
         int dst = batch.getBlendDstFunc();
@@ -496,6 +571,7 @@ public final class CharterPreview {
         if (live) {
             if (v3) flat(batch);
             feedback.drawAdditive(runTime);
+            if (running()) run.drawBurst(batch, engine.judgeMs(), runEndMs);
             // in 3D the hit effects are spheres round the keys, placed by the view's own projection and drawn flat,
             // facing the screen (GameplayScreen): the view's matrix back to its own (begin3D carried it over)
             if (v3) view.combined().set(own);
@@ -504,6 +580,7 @@ public final class CharterPreview {
         }
         batch.setBlendFunctionSeparate(src, dst, srcA, dstA);
         if (v3) flat(batch);
+        if (areas) drawAreas(batch, v3);
     }
 
     /**
@@ -526,6 +603,307 @@ public final class CharterPreview {
         if (!(batch instanceof SpaceBatch)) return;
         if (on) ((SpaceBatch) batch).beginSpace();
         else ((SpaceBatch) batch).endSpace();
+    }
+
+    // ------------------------------------------------------------------ where presses count
+
+    /** Each lane's {@link #awaited} this frame. */
+    private boolean[] await = new boolean[0];
+    /** The areas {@link #drawAreas} fills: their outlines' x and y one after another, each one's start and corners. */
+    private float[] polyXY = new float[512];
+    private int[] polyAt = new int[32], polyLen = new int[32];
+    /** True for a widening's outline ({@link View3D#pressReaches}): inverted by {@link #REACH_INVERT} only. */
+    private boolean[] polyWide = new boolean[32];
+    private int polyN, polyFloats;
+    /** Scratch: a column's corners on the picture, then the points round them a widening reaches. */
+    private final float[] corners = new float[16], ring = new float[2 * 8 * SPOKES];
+    /** The ways round a widening's outline is made of, as the game looks for a press's lane (View3D.beside). */
+    private static final int SPOKES = 16;
+    /** Scratch: a row's spans, the areas' and the widenings'. */
+    private float[] spanA = new float[64], spanW = new float[64];
+    private final float[] dirTmp = new float[3], edges = new float[2], rowPt = new float[16];
+    /** The view's matrix as {@link #draw} left it, put back after {@link #drawAreas}. */
+    private final Matrix4 kept = new Matrix4();
+
+    /**
+     * Inverts the colours where a press counts for a lane with a key to judge now ({@link #awaited}), at the end of
+     * {@link #draw}: in 3D within the outline round its column's corners on the picture ({@link View3D#pressArea}),
+     * less inverted as far as the game's widening reaches round it ({@link View3D#pressReaches}); on a flat field over
+     * its whole column and the 30 % of a neighbour with nothing to judge ({@link GameEngine#NEIGHBOUR_TOLERANCE}).
+     * Where areas overlap the colours are inverted once.
+     */
+    private void drawAreas(SpriteBatch batch, boolean v3) {
+        LaneLayout lay = engine.layout();
+        int n = Math.min(lay.count(), chart.laneCount());
+        if (n == 0 || !awaited(n)) return;
+        float hw = 0.5f * frame.viewportWidth * frame.zoom, hh = 0.5f * frame.viewportHeight * frame.zoom;
+        float cx = frame.position.x, cy = frame.position.y, reach = View3D.PRESS_REACH * 2f * hh;
+        boolean flatField = !v3 || !lay.moving() && straight();
+        polyN = polyFloats = 0;
+        kept.set(view.combined());
+        if (v3) view.combined().set(own); // pressArea and the front plane go through the view's own projection
+        for (int i = 0; i < n; i++) {
+            if (!await[i]) continue;
+            if (v3 && view.pressArea(lay, i, corners)) {
+                int at = polyFloats;
+                boolean wide = view.pressReaches(lay, i);
+                if (!wide) row(lay, i, n, cx, cy, hw, hh); // a lane of the row: its neighbours' 30 % too
+                if (!addHull(corners, 8, false) || !wide) continue;
+                int k = polyLen[polyN - 1];
+                for (int c = 0; c < k; c++) {
+                    for (int s = 0; s < SPOKES; s++) {
+                        double a = 2.0 * Math.PI * s / SPOKES;
+                        ring[2 * (c * SPOKES + s)] = polyXY[at + 2 * c] + reach * (float) Math.cos(a);
+                        ring[2 * (c * SPOKES + s) + 1] = polyXY[at + 2 * c + 1] + reach * (float) Math.sin(a);
+                    }
+                }
+                addHull(ring, k * SPOKES, true);
+            } else if (flatField && lay.active(i) && lay.width(i) > 0f) { // a press goes to the lane under its x
+                rowEdges(lay, i, n);
+                float b = cy - 64f * hh, t = cy + 64f * hh; // at any height
+                corners[0] = corners[6] = edges[0];
+                corners[2] = corners[4] = edges[1];
+                corners[1] = corners[3] = b;
+                corners[5] = corners[7] = t;
+                if (v3) onPicture(corners, 4, cx, cy, hw, hh);
+                addHull(corners, 4, false);
+            }
+        }
+        view.combined().set(kept);
+        fill(batch, cx - hw, cx + hw, cy - hh, cy + hh);
+    }
+
+    /**
+     * Marks in {@link #await} the first n lanes with a key to judge now, as the game's press takes them
+     * ({@link GameEngine#awaitsPress}: a tap, hold head or DRAG within {@code TIER2 + 50} ms of the judge time, or a
+     * hold running), from the chart rather than the autoplay's run, so a key it has just judged still shows.
+     *
+     * @return true when any lane has one
+     */
+    private boolean awaited(int n) {
+        if (await.length < n) await = new boolean[n];
+        Arrays.fill(await, 0, n, false);
+        double t = engine.judgeMs(), reach = GameEngine.TIER2_MS + 50.0;
+        boolean any = false;
+        for (int l = 0; l < Line.COUNT; l++) {
+            Line line = Line.of(l);
+            for (int i = 0; i < n; i++) {
+                for (Note k : chart.laneNotes(line, i)) {
+                    double at = k.judgementMs();
+                    if (at - reach > t) break;
+                    if (!k.fake() && (at + reach >= t || t <= k.endMs())) {
+                        await[i] = any = true;
+                        break;
+                    }
+                }
+            }
+            for (Note k : chart.drags(line)) {
+                double at = k.judgementMs();
+                if (at - reach > t) break;
+                int i = k.laneIndex();
+                if (!k.fake() && at + reach >= t && i >= 0 && i < n) await[i] = any = true;
+            }
+        }
+        return any;
+    }
+
+    /**
+     * Into {@link #edges} how far a press reaches lane i of the row by the engine's rule (GameEngine.neighbourLane):
+     * its own place and 30 % of a neighbour's with nothing to judge, or of its own past the last lane.
+     */
+    private void rowEdges(LaneLayout lay, int i, int n) {
+        float tol = GameEngine.NEIGHBOUR_TOLERANCE, w = lay.width(i);
+        int p = i - 1, q = i + 1;
+        while (p >= 0 && !lay.active(p)) p--;
+        while (q < n && !lay.active(q)) q++;
+        edges[0] = lay.left(i) - (p < 0 ? tol * w : await[p] ? 0f : tol * lay.width(p));
+        edges[1] = lay.right(i) + (q >= n ? tol * w : await[q] ? 0f : tol * lay.width(q));
+    }
+
+    /**
+     * {@link #corners} of a lane of the row in 3D (unturned, unsized, unmoved in depth) widened to {@link #rowEdges},
+     * as {@link View3D#pressArea} makes them: a press on a neighbour's column near it lands there and the engine gives
+     * it to this lane. Left as they are when a corner would not be in front of the eye.
+     */
+    private void row(LaneLayout lay, int i, int n, float cx, float cy, float hw, float hh) {
+        rowEdges(lay, i, n);
+        float[] m = own.val;
+        float l = edges[0], w = edges[1] - edges[0], deep = -view.worldZ(lay.length(i)), near = view.nearPlane();
+        float mid = 0.5f * (engine.lineY(Line.LOWER) + engine.lineY(Line.UPPER));
+        float y0 = mid - 128f * hh, y1 = mid + 128f * hh;
+        float up = m[Matrix4.M31];
+        float least = m[Matrix4.M30] * l - m[Matrix4.M32] * deep + m[Matrix4.M33] + Math.min(m[Matrix4.M30] * w, 0f)
+            + Math.min(m[Matrix4.M32] * deep, 0f);
+        if (up > 0f) y0 = Math.max(y0, (1.01f * near - least) / up);
+        if (up < 0f) y1 = Math.min(y1, (1.01f * near - least) / up);
+        if (!(y0 < y1)) return;
+        for (int c = 0; c < 8; c++) {
+            float x = (c & 1) == 0 ? l : l + w, y = (c & 2) == 0 ? y0 : y1, z = (c & 4) == 0 ? -deep : 0f;
+            float pw = m[Matrix4.M30] * x + m[Matrix4.M31] * y + m[Matrix4.M32] * z + m[Matrix4.M33];
+            if (!(pw > near)) return;
+            rowPt[2 * c] = cx + hw * (m[Matrix4.M00] * x + m[Matrix4.M01] * y + m[Matrix4.M02] * z
+                + m[Matrix4.M03]) / pw;
+            rowPt[2 * c + 1] = cy + hh * (m[Matrix4.M10] * x + m[Matrix4.M11] * y + m[Matrix4.M12] * z
+                + m[Matrix4.M13]) / pw;
+        }
+        System.arraycopy(rowPt, 0, corners, 0, 16);
+    }
+
+    /** @return true while the view faces straight ahead, so a press lands where it is on an unmoved field */
+    private boolean straight() {
+        view.direction(0f, 0f, 1f, dirTmp);
+        return dirTmp[0] == 0f && dirTmp[1] == 0f;
+    }
+
+    /** Takes the m points of pts (x, y each) on the front plane onto the picture, through the view's own matrix. */
+    private void onPicture(float[] pts, int m, float cx, float cy, float hw, float hh) {
+        float[] v = own.val;
+        for (int c = 0; c < m; c++) {
+            float x = pts[2 * c], y = pts[2 * c + 1];
+            float w = v[Matrix4.M30] * x + v[Matrix4.M31] * y + v[Matrix4.M33];
+            pts[2 * c] = cx + hw * (v[Matrix4.M00] * x + v[Matrix4.M01] * y + v[Matrix4.M03]) / w;
+            pts[2 * c + 1] = cy + hh * (v[Matrix4.M10] * x + v[Matrix4.M11] * y + v[Matrix4.M13]) / w;
+        }
+    }
+
+    /**
+     * Adds the outline round the m points of pts (x, y each; sorted in place) as an area, a widening's if
+     * {@code wide} (Andrew's monotone chain).
+     *
+     * @return false when it encloses nothing
+     */
+    private boolean addHull(float[] pts, int m, boolean wide) {
+        for (int a = 1; a < m; a++) { // by x, then y
+            float x = pts[2 * a], y = pts[2 * a + 1];
+            int b = a - 1;
+            for (; b >= 0 && (pts[2 * b] > x || pts[2 * b] == x && pts[2 * b + 1] > y); b--) {
+                pts[2 * b + 2] = pts[2 * b];
+                pts[2 * b + 3] = pts[2 * b + 1];
+            }
+            pts[2 * b + 2] = x;
+            pts[2 * b + 3] = y;
+        }
+        if (polyXY.length < polyFloats + 4 * m + 4) polyXY = Arrays.copyOf(polyXY, 2 * (polyFloats + 4 * m + 4));
+        int at = polyFloats, k = 0;
+        for (int pass = 0; pass < 2; pass++) { // the lower outline left to right, then the upper back
+            int lo = k + 1;
+            for (int a = pass == 0 ? 0 : m - 2; pass == 0 ? a < m : a >= 0; a += pass == 0 ? 1 : -1) {
+                float x = pts[2 * a], y = pts[2 * a + 1];
+                while (k >= (pass == 0 ? 2 : lo) && turn(at + 2 * k - 4, at + 2 * k - 2, x, y) <= 0f) k--;
+                polyXY[at + 2 * k] = x;
+                polyXY[at + 2 * k + 1] = y;
+                k++;
+            }
+        }
+        k--; // the last corner is the first again
+        if (k < 3 || !Float.isFinite(polyXY[at]) || !Float.isFinite(polyXY[at + 1])) return false;
+        if (polyAt.length == polyN) {
+            polyAt = Arrays.copyOf(polyAt, 2 * polyN);
+            polyLen = Arrays.copyOf(polyLen, 2 * polyN);
+            polyWide = Arrays.copyOf(polyWide, 2 * polyN);
+        }
+        polyAt[polyN] = at;
+        polyLen[polyN] = k;
+        polyWide[polyN++] = wide;
+        polyFloats = at + 2 * k;
+        return true;
+    }
+
+    /** @return how far (x, y) turns left of the line through the corners at o and a of {@link #polyXY} */
+    private float turn(int o, int a, float x, float y) {
+        float ox = polyXY[o], oy = polyXY[o + 1];
+        return (polyXY[a] - ox) * (y - oy) - (polyXY[a + 1] - oy) * (x - ox);
+    }
+
+    /**
+     * Fills the areas over the picture [x0, x1] × [y0, y1] with the colours under them inverted, a screen pixel's row
+     * at a time: wholly within an area, by {@link #REACH_INVERT} where only a widening reaches, each spot once.
+     */
+    private void fill(SpriteBatch batch, float x0, float x1, float y0, float y1) {
+        if (polyN == 0) return;
+        float lo = y1, hi = y0; // the rows the areas reach
+        for (int c = 0; c < polyFloats; c += 2) {
+            lo = Math.min(lo, polyXY[c + 1]);
+            hi = Math.max(hi, polyXY[c + 1]);
+        }
+        lo = Math.max(lo, y0);
+        hi = Math.min(hi, y1);
+        if (spanA.length < 2 * polyN) {
+            spanA = new float[2 * polyN];
+            spanW = new float[2 * polyN];
+        }
+        float px = Math.abs(batch.getProjectionMatrix().val[Matrix4.M11]) * 0.5f * Gdx.graphics.getBackBufferHeight();
+        float row = MathUtils.clamp(px > 0f ? 1f / px : 1f, 0.25f, 8f);
+        TextureRegion white = draw.white();
+        float color = batch.getPackedColor();
+        int src = batch.getBlendSrcFunc(), dst = batch.getBlendDstFunc();
+        int srcA = batch.getBlendSrcFuncAlpha(), dstA = batch.getBlendDstFuncAlpha();
+        // white turns each colour c into 1 − c, grey g into c + g · (1 − 2c); the picture's alpha stays
+        batch.setBlendFunctionSeparate(GL20.GL_ONE_MINUS_DST_COLOR, GL20.GL_ONE_MINUS_SRC_COLOR, GL20.GL_ZERO,
+            GL20.GL_ONE);
+        for (float y = lo - (lo - y0) % row; y < hi; y += row) {
+            float yc = y + 0.5f * row;
+            int na = spans(yc, false, x0, x1, spanA), nw = spans(yc, true, x0, x1, spanW);
+            batch.setColor(1f, 1f, 1f, 1f);
+            for (int s = 0; s < na; s += 2) batch.draw(white, spanA[s], y, spanA[s + 1] - spanA[s], row);
+            batch.setColor(REACH_INVERT, REACH_INVERT, REACH_INVERT, 1f);
+            for (int s = 0; s < nw; s += 2) { // a widening's span less the areas' spans
+                float a = spanW[s], b = spanW[s + 1];
+                for (int e = 0; e < na && a < b; e += 2) {
+                    if (spanA[e + 1] <= a) continue;
+                    if (spanA[e] >= b) break;
+                    if (spanA[e] > a) batch.draw(white, a, y, spanA[e] - a, row);
+                    a = Math.max(a, spanA[e + 1]);
+                }
+                if (a < b) batch.draw(white, a, y, b - a, row);
+            }
+        }
+        batch.setBlendFunctionSeparate(src, dst, srcA, dstA);
+        batch.setPackedColor(color);
+    }
+
+    /**
+     * @return twice the number of spans [a, b] of the row at height yc the areas (a widening's: {@code wide}) cover
+     *         within [x0, x1], joined where they meet, ascending, into sp
+     */
+    private int spans(float yc, boolean wide, float x0, float x1, float[] sp) {
+        int m = 0;
+        for (int p = 0; p < polyN; p++) {
+            if (polyWide[p] != wide) continue;
+            int at = polyAt[p], k = polyLen[p];
+            float a = Float.POSITIVE_INFINITY, b = Float.NEGATIVE_INFINITY;
+            for (int e = 0; e < k; e++) {
+                int f = e + 1 == k ? 0 : e + 1;
+                float ax = polyXY[at + 2 * e], ay = polyXY[at + 2 * e + 1];
+                float bx = polyXY[at + 2 * f], by = polyXY[at + 2 * f + 1];
+                if (ay <= yc == by <= yc) continue; // this edge does not cross the row's middle
+                float x = ax + (yc - ay) * (bx - ax) / (by - ay);
+                a = Math.min(a, x);
+                b = Math.max(b, x);
+            }
+            a = Math.max(a, x0);
+            b = Math.min(b, x1);
+            if (!(a < b)) continue;
+            int s = m; // into place by a
+            for (; s > 0 && sp[s - 2] > a; s -= 2) {
+                sp[s] = sp[s - 2];
+                sp[s + 1] = sp[s - 1];
+            }
+            sp[s] = a;
+            sp[s + 1] = b;
+            m += 2;
+        }
+        int j = 0; // join the spans that meet
+        for (int s = 0; s < m; s += 2) {
+            if (j > 0 && sp[s] <= sp[j - 1]) {
+                sp[j - 1] = Math.max(sp[j - 1], sp[s + 1]);
+            } else {
+                sp[j] = sp[s];
+                sp[j + 1] = sp[s + 1];
+                j += 2;
+            }
+        }
+        return j;
     }
 
     /** @return whether the last {@link #draw} drew the field through the game's 3D view */
@@ -605,8 +983,8 @@ public final class CharterPreview {
         view.combined().mulLeft(toShown.set(frame.combined).inv().mulLeft(shown));
         mapped.set(view.combined());
         batch.end();
-        view.drawBack(engine, 1f);
-        view.drawSeas(engine, 1f, NoteShapes.songSeconds(engine));
+        view.drawBack(engine, laneA * intro());
+        view.drawSeas(engine, laneA, NoteShapes.songSeconds(engine));
         notes.collectBoxes(engine, runTime, view);
         view.drawBoxes(engine.layout(), 1f, NoteShapes.songSeconds(engine));
         batch.setProjectionMatrix(view.combined());
@@ -630,14 +1008,67 @@ public final class CharterPreview {
         if (chart == null || !live) return;
         float under = hud.bottom(GameplayHud.EL_PAUSE) - PAUSE_ROOM, over = hud.top(GameplayHud.EL_PAUSE) + PAUSE_ROOM;
         clip.push(Ui.left(), Ui.bottom(), Ui.right(), under);
-        hud.drawCorners(batch, engine, SETTLED, runTime, false, 0f);
+        hud.drawCorners(batch, engine, hudT(), runTime, false, 0f);
         clip.pop();
         clip.push(Ui.left(), over, Ui.right(), Ui.top());
-        hud.drawCorners(batch, engine, SETTLED, runTime, false, 0f);
+        hud.drawCorners(batch, engine, hudT(), runTime, false, 0f);
         clip.pop();
         text.start(batch);
-        hud.drawCornerText(text, SETTLED);
+        hud.drawCornerText(text, hudT());
         text.replay();
+    }
+
+    /**
+     * Starts a run as the game plays one from its start, for a preview video: the lanes and the HUD come in as the
+     * game's do, {@link #drawRun} draws the start countdown and the end banner, and the run ends at song time
+     * {@code endMs} (the later of the last note and the music). The next {@link #seek} restarts it.
+     */
+    public void beginRun(double endMs) {
+        if (run == null) run = new RunOverlay(fonts, draw, glitch);
+        run.begin(true, true);
+        runEndMs = endMs;
+        introT = 0f;
+        engineMs = Double.NaN;
+    }
+
+    /** Ends {@link #beginRun}: the preview as before; the run restarts at the next {@link #seek}. */
+    public void endRun() {
+        introT = Float.NaN;
+        engineMs = Double.NaN;
+    }
+
+    /** @return the song time the run started at (≤ 0: the game's lead-in), after a {@link #seek} restarted it */
+    public double leadInMs() {
+        return engine.leadInMs();
+    }
+
+    /** @return the song time the chart's last note ends at */
+    public double endMs() {
+        return engine.endMs();
+    }
+
+    /**
+     * While {@link #beginRun}, after {@link #draw}: the game's start countdown, {@code preroll} seconds into its
+     * pre-roll, and the end banner, flat over the picture (GameplayScreen's HUD-over).
+     */
+    public void drawRun(SpriteBatch batch, float preroll) {
+        if (!running()) return;
+        run.drawStartCountdown(batch, preroll, runTime);
+        run.drawEndBanner(batch, engine.judgeMs(), runEndMs, engine.scores(), runTime, null);
+    }
+
+    private boolean running() {
+        return !Float.isNaN(introT);
+    }
+
+    /** @return how far the lanes have come in: over the run's first 0.35 s (GameplayScreen), else 1 */
+    private float intro() {
+        return running() ? MathUtils.clamp(introT / 0.35f, 0f, 1f) : 1f;
+    }
+
+    /** @return the HUD's time since its entrance: the run's during {@link #beginRun}, else long settled */
+    private float hudT() {
+        return running() ? introT : SETTLED;
     }
 
     /**
