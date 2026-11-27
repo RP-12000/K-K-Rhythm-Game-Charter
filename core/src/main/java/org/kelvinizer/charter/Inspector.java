@@ -537,6 +537,8 @@ final class Inspector {
         divider();
         tempo(s, d);
         divider();
+        hidden(s, d);
+        divider();
         checks(s);
         if (di != s.diff.ordinal()) ed.switchDiff(Difficulty.byOrdinal(di));
     }
@@ -624,6 +626,49 @@ final class Inspector {
             s.changed(false);
         }
         caption("时间仍以拍为单位，变速只改每拍多长");
+    }
+
+    /**
+     * 隐形全屏判定 (Kelvin 2026-11-22 22:29「这个参数只有在编辑器里能看到，游戏内没有提示。这也是作为进一步放宽判定，避免有些轨道
+     * 点不到之类的，区间性设置」): the ranges of {@link Doc#hidden}, from and to a beat, like the tempo rows.
+     */
+    private void hidden(Session s, Doc d) {
+        title("隐形全屏判定", d.hidden.size() + " 段");
+        int remove = -1;
+        for (int i = 0; i < d.hidden.size(); i++) {
+            float[] r = d.hidden.get(i);
+            boolean on = ed.beat >= r[0] && ed.beat < r[1];
+            g.box(CX, y, CW, 38f, 6f, on ? Gfx.ITEM_ON : Gfx.ITEM, on ? Gfx.SEL_LINE : Gfx.ITEM_LINE);
+            g.text("从拍", CX + 12f, y + 19f, 12, Gfx.INK2);
+            im.slash(ed.snap(ed.beat), Im.beatHint(ed.snap(ed.beat), ""), true);
+            float a = im.num(new Im.Pair("hf-a", i), CX + 46f, y + 5f, 86f, 28f, r[0], "");
+            g.text("到拍", CX + 144f, y + 19f, 12, Gfx.INK2);
+            im.slash(ed.snap(ed.beat), Im.beatHint(ed.snap(ed.beat), ""), true);
+            float b = im.num(new Im.Pair("hf-b", i), CX + 178f, y + 5f, 86f, 28f, r[1], "");
+            if (!Float.isNaN(a) || !Float.isNaN(b)) {
+                float na = Float.isNaN(a) ? r[0] : a, nb = Float.isNaN(b) ? r[1] : b;
+                if (nb > na) {
+                    s.mark();
+                    d.hidden.set(i, new float[]{na, nb});
+                    s.changed(false);
+                } else im.toast("终点要在起点后面");
+            }
+            if (im.button(new Im.Pair("hf-x", i), CX + CW - 32f, y + 7f, 24f, 24f, "×", Im.GHOST, 14)) remove = i;
+            y += 44f;
+        }
+        if (remove >= 0) {
+            s.mark();
+            d.hidden.remove(remove);
+            s.changed(false);
+        }
+        if (im.button("hf-add", CX, y, CW, 32f, "+ 从播放头起 4 拍", Im.NORMAL, 13)) {
+            float t = ed.snap(ed.beat);
+            s.mark();
+            d.hidden.add(new float[]{t, t + 4f});
+            s.changed(false);
+        }
+        y += 40f;
+        caption("这几段里的键点屏幕任何地方都算，用来放宽判定。游戏里不显示，编辑器里时间轴刻度下的紫条和编辑画面的提示会标出来。");
     }
 
     private void setTempoBeat(Session s, Doc d, Doc.Tempo sg, float b) {
@@ -829,7 +874,7 @@ final class Inspector {
         zero = 0f;
         divider();
         float j0 = Float.isFinite(j) ? j : ed.snap(ed.beat);
-        effects(s, "k", k.trails, k.glitches, k.distortions, true, j0 - 2f, j0);
+        effects(s, "k", k.trails, k.glitches, k.distortions, "键", true, j0 - 2f, j0);
         divider();
         actions();
     }
@@ -1220,6 +1265,13 @@ final class Inspector {
         y += 40f;
         caption("0 是普通轨道；大于 0 时整条轨道变红（1 最红），强制严判：天面、底面上的键都只能打出 RESONANCE，"
             + "按到没有键不扣分、不断连击、不报 LOST。按钮从播放头加 1 拍的红，结束拍可以在上面的段里改。");
+        divider();
+        // 轨道的残影 · 故障 · 扭曲 (Kelvin 2026-11-23 05:43「直接做轨道的glitch和残影和distortion吧」): as a key's
+        caption("下面的残影、故障、扭曲只作用在轨道自己（柱子、面、边、判定面），上面的键不跟着变，判定也不变。"
+            + "故障和扭曲设得完全一样的几条轨道（比如十字架的竖和横）会当成一个整体，一起故障、一起扭曲。"
+            + "新加的一段从播放头起 4 拍。");
+        float at = ed.snap(ed.beat);
+        effects(s, "l" + l.id, l.trails, l.glitches, l.distortions, "轨道", false, at, at + 4f);
     }
 
     // ================================================================== 路点 (Kelvin 2026-11-14「A可以」)
@@ -1651,7 +1703,7 @@ final class Inspector {
         }
         divider();
         float t = ed.snap(ed.beat);
-        effects(s, "v" + dv.uid, null, v.curtain ? null : v.glitches, v.distortions, false, t, t + 1f);
+        effects(s, "v" + dv.uid, null, v.curtain ? null : v.glitches, v.distortions, null, false, t, t + 1f);
         divider();
         if (im.button("v-del", CX + CW - 70f, y, 70f, 34f, "删除", Im.DANGER)) ed.deleteVol();
         y += 46f;
@@ -1663,27 +1715,33 @@ final class Inspector {
      * 残影 / 故障 / 扭曲 (Kelvin 2026-11-10 02:17「故障效果和残影要加上啊，还有那个distortion，这些还是保留」), as before v7:
      * segments over the song's beats (empty = no bound), each with its values; a null list is not offered (a veil or
      * curtain has no 残影, a curtain no 故障). The game's segments are fixed values: an edit puts a new one in its place,
-     * a custom ease curve kept unless 缓动 is typed. New 故障 and 扭曲 cover {@code from}..{@code to}.
+     * a custom ease curve kept unless 缓动 is typed. New 故障 and 扭曲 cover {@code from}..{@code to}, a new 残影 too
+     * unless {@code modes}.
+     *
+     * @param still what does not distort when no segment covers the beat (键, 轨道), null for a veil (it always does)
+     * @param modes a key's 残影: 沿路径 / 同高 offered, a new one unbounded (a lane's has no mode)
      */
     private void effects(Session s, String p, List<NoteTrail> trails, List<NoteGlitch> glitches,
-                         List<NoteDistortion> dists, boolean key, float from, float to) {
+                         List<NoteDistortion> dists, String still, boolean modes, float from, float to) {
         float w4 = (CW - 16f - 24f) / 4f;
         if (trails != null) {
             title("拖拽残影 trail", trails.isEmpty() ? null : trails.size() + " 段");
             int del = -1;
             for (int i = 0; i < trails.size(); i++) {
                 NoteTrail x = trails.get(i);
-                segHead(p + "-tr", i, x.from(), x.to(), 140f);
+                segHead(p + "-tr", i, x.from(), x.to(), modes ? 140f : 94f);
                 if (headDel) del = i;
                 float l = cell(p + "-trl", i, CX + 8f, w4, "长度", x.length(), "拍");
                 float d = cell(p + "-trd", i, CX + 16f + w4, w4, "密度", x.density(), "/拍");
                 float a = cell(p + "-tra", i, CX + 24f + 2f * w4, w4, "透明", x.alpha(), "");
                 float f = cell(p + "-trf", i, CX + 32f + 3f * w4, w4, "衰减", x.fade(), "");
                 y += 50f;
-                int m = x.mode() == NoteTrail.Mode.LEVEL ? 1 : 0;
-                int nm = im.segmented(new Im.Pair(p + "-trm", i), CX + 8f, y, CW - 16f, 28f,
-                    new String[]{"沿路径 path", "同高 level"}, m);
-                y += 46f;
+                int m = x.mode() == NoteTrail.Mode.LEVEL ? 1 : 0, nm = m;
+                if (modes) {
+                    nm = im.segmented(new Im.Pair(p + "-trm", i), CX + 8f, y, CW - 16f, 28f,
+                        new String[]{"沿路径 path", "同高 level"}, m);
+                    y += 46f;
+                }
                 if (Float.isNaN(headFrom) && Float.isNaN(headTo) && Float.isNaN(l) && Float.isNaN(d) && Float.isNaN(a)
                     && Float.isNaN(f) && nm == m) continue;
                 NoteTrail n = NoteTrail.of(or(l, x.length()), or(d, x.density()), or(a, x.alpha()), or(f, x.fade()),
@@ -1703,8 +1761,9 @@ final class Inspector {
             }
             if (im.button(p + "-tr-add", CX, y, 160f, 30f, "+ 加一段残影", Im.GHOST, 12)) {
                 s.mark();
-                trails.add(NoteTrail.of(NoteTrail.SUGGESTED_LENGTH, NoteTrail.SUGGESTED_DENSITY, NoteTrail.DEFAULT_ALPHA,
-                    NoteTrail.DEFAULT_FADE, NoteTrail.Mode.PATH, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY));
+                trails.add(NoteTrail.of(NoteTrail.SUGGESTED_LENGTH, NoteTrail.SUGGESTED_DENSITY,
+                    NoteTrail.DEFAULT_ALPHA, NoteTrail.DEFAULT_FADE, NoteTrail.Mode.PATH,
+                    modes ? Float.NEGATIVE_INFINITY : from, modes ? Float.POSITIVE_INFINITY : to));
                 s.changed(false);
             }
             y += 38f;
@@ -1750,7 +1809,8 @@ final class Inspector {
             if (im.button(p + "-gl-add", CX, y, 160f, 30f, "+ 加一段故障", Im.GHOST, 12)) {
                 s.mark();
                 glitches.add(NoteGlitch.of(from, to, NoteGlitch.DEFAULT_INTENSITY, NoteGlitch.DEFAULT_INTENSITY, 1f,
-                    NoteGlitch.DEFAULT_RATE, NoteGlitch.DEFAULT_SPLIT, NoteGlitch.DEFAULT_SLICE, NoteGlitch.DEFAULT_FLICKER));
+                    NoteGlitch.DEFAULT_RATE, NoteGlitch.DEFAULT_SPLIT, NoteGlitch.DEFAULT_SLICE,
+                    NoteGlitch.DEFAULT_FLICKER));
                 s.changed(false);
             }
             y += 38f;
@@ -1789,12 +1849,12 @@ final class Inspector {
         }
         if (im.button(p + "-di-add", CX, y, 160f, 30f, "+ 加一段扭曲", Im.GHOST, 12)) {
             s.mark();
-            float v = key ? NoteDistortion.DEFAULT_INTENSITY : 2f;
+            float v = still != null ? NoteDistortion.DEFAULT_INTENSITY : 2f;
             dists.add(NoteDistortion.of(from, to, v, v, 1f));
             s.changed(false);
         }
         y += 38f;
-        caption((key ? "键平常不扭曲（0）；1 = 和漩涡平常一样" : "平常就有扭曲（1）；0 = 不扭曲") + "，2 = 两倍，最多 "
+        caption((still != null ? still + "平常不扭曲（0）；1 = 和漩涡平常一样" : "平常就有扭曲（1）；0 = 不扭曲") + "，2 = 两倍，最多 "
             + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。只影响画面；范围空着 = 不限，段外回到平常；两段重叠时，后开始的那段起作用。");
     }
 

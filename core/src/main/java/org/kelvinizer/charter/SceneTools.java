@@ -1,5 +1,6 @@
 package org.kelvinizer.charter;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Cursor;
 import org.kelvinizer.elements.ChartFormatV7;
@@ -44,7 +45,7 @@ final class SceneTools {
     static final String[] SNAP_LABELS = {"吸附 关", "吸附 5°", "吸附 15°", "吸附 45°", "吸附 90°"};
     private static final String[] OWN_LABELS = {"世界", "自身"}, SIZE_NAMES = {"宽", "高", "长"};
     /** 工具条: where it is (left, top from the preview's foot), how big. */
-    static final float STRIP_W = 536f, STRIP_H = 42f;
+    static final float STRIP_W = 608f, STRIP_H = 42f;
 
     private final EditorScreen ed;
     int gridIdx = 3;
@@ -237,6 +238,8 @@ final class SceneTools {
             double s = along(handle - 1);
             if (Double.isNaN(s) || Float.isNaN(s0)) return;
             to[handle - 1] = snapLen(v0[handle - 1] + (float) ((s - s0) / Math.max(1e-6f, tK)));
+            Lane7 l = tKind == 2 ? ed.s.doc.lane(tId) : null;
+            if (l != null) ed.align(l, to, v0, 1 << (handle - 1));     // 对齐 along its arrow
         } else if (handle == 4) {
             if (byMouse) turned = (ed.im.mx - ed.im.pressX) * 0.5f;
             else {
@@ -613,7 +616,7 @@ final class SceneTools {
         return EditorScreen.PY + EditorScreen.PH - 12f - STRIP_H;
     }
 
-    /** The 工具条 at the foot of the preview: 移动 W / 旋转 E / 缩放 R, the rings' 吸附, 世界 / 自身. */
+    /** The 工具条 at the foot of the preview: 移动 W / 旋转 E / 缩放 R, the rings' 吸附, 世界 / 自身, 对齐. */
     void strip() {
         if (!stripOn()) return;
         float x = EditorScreen.PX + 12f, y = stripY(), bx = x + 6f, by = y + 6f;
@@ -626,6 +629,10 @@ final class SceneTools {
         }
         snapIdx = ed.im.dropdown("pv-snap", bx + 6f, by, 112f, 30f, SNAP_LABELS[snapIdx], SNAP_LABELS, snapIdx);
         own = ed.im.segmented("pv-own", bx + 124f, by, 124f, 30f, OWN_LABELS, own ? 1 : 0) == 1;
+        if (ed.im.button("pv-align", bx + 256f, by, 64f, 30f, "对齐", ed.alignOn ? Im.ON : Im.NORMAL, 12)) {
+            ed.alignOn = !ed.alignOn;
+            Gdx.app.getPreferences(EditorScreen.PREFS).putBoolean("align", ed.alignOn).flush();
+        }
     }
 
     /** W / E / R: the handle's mode, with the 选择 tool (where the handle is). */

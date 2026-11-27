@@ -31,8 +31,9 @@ import java.util.Locale;
  * dragging keys in the preview, undo / redo, copying a lane with its keys, the six views, the stats and the checks,
  * moving the view by Ctrl+Alt + the arrows, saves, checks the file reads back unchanged; then on an old chart the
  * keyframes and the layered timeline (K, a bar's ease, dragging a ◆, a lane's life bar, placing a key in its row,
- * 只看选中, 搜索轨道, the line above the timeline), groups and the 场景 page, 角度 R and 路点 (a ring's turn, chart 2.2);
- * writes one screenshot per step and a log, then exits.
+ * 只看选中, 搜索轨道, the line above the timeline), groups and the 场景 page, 角度 R and 路点 (a ring's turn, chart 2.2),
+ * 对齐, 大预览 and 全不选 (Esc); writes one screenshot per step and a log, then exits. With {@code -Dkk.tablet=true}
+ * (window 2560 × 1600) it opens the editor and tries 大预览 and the touch bar's 全不选 only.
  */
 final class AutoTest {
     private final CharterApp app;
@@ -46,6 +47,8 @@ final class AutoTest {
     /** The keyframe steps: their lane, where it comes in, the keyframe's beat, where the key goes. */
     private int kfLane;
     private float kfIn, kfT, kfKey;
+    /** The preview's height before 大预览. */
+    private float bigWas;
 
     AutoTest(CharterApp app, String dir) {
         this.app = app;
@@ -70,15 +73,28 @@ final class AutoTest {
             if (frame == 6) finish();
             return;
         }
+        if (Gfx.TABLET && frame > 5) {                                  // the tablet's layout: 大预览
+            switch (frame) {
+                case 9: case 13: bigTap(); break;                       // released the next frame
+                case 11: bigOn(); break;
+                case 15: bigOff(); nonePick(e); noneTap(); break;
+                case 17: noneDone(e); finish(); break;
+                default:
+            }
+            return;
+        }
         switch (frame) {
             case 2: writeAndOpen(); break;
             case 3: renamed(); trimmed(); break;
             case 5: opened(e); break;
             case 10: pick(e, KeyKind.TAP); e.insp.tab = Inspector.NOTE; break;
             case 14: e.insp.scroll[Inspector.NOTE] = 4000f; break;     // down to 残影 · 故障 · 扭曲
-            case 15: e.insp.scroll[Inspector.NOTE] = 0f; e.s.laneSel = e.s.doc.lanes.get(0).id; e.insp.tab = Inspector.LANE; break;
-            case 19: e.insp.scroll[Inspector.LANE] = 4000f; break;     // down to 透明度 · 水雷
-            case 20: e.insp.scroll[Inspector.LANE] = 0f; e.insp.tab = Inspector.CAMERA; break;
+            case 15: e.insp.scroll[Inspector.NOTE] = 0f; e.s.laneSel = e.s.doc.lanes.get(0).id;
+                e.insp.tab = Inspector.LANE; break;
+            case 19: e.insp.scroll[Inspector.LANE] = 4000f;            // down to 水雷 · 残影 · 故障 · 扭曲
+                e.s.laneSel = e.s.doc.lanes.get(1).id; break;
+            case 20: e.insp.scroll[Inspector.LANE] = 0f; e.s.laneSel = e.s.doc.lanes.get(0).id;
+                e.insp.tab = Inspector.CAMERA; break;
             case 25: e.s.volSel = e.s.doc.vols.get(0).uid; e.insp.tab = Inspector.VOLUME; break;
             case 30: e.insp.tab = Inspector.CHART; break;
             case 35: segments(); break;
@@ -104,7 +120,7 @@ final class AutoTest {
             case 80: e.orbitYaw = e.orbitPitch = 0f; break;
             case 81: cubeClick(e, 20); break;                       // 前右上, a corner (released at 82)
             case 83: cubeClicked(e, 20); break;
-            case 84: e.viewPreset = -1; e.statsOpen = true; break;
+            case 84: e.viewPreset = -1; invertY(e); e.statsOpen = true; break;
             case 85: log("stats: " + e.stats.summary(e.s)); break;
             case 86: e.statsOpen = false; badLane(e); break;
             case 88: checked(e); break;
@@ -113,14 +129,16 @@ final class AutoTest {
             case 96: oldOpened(e); break;
             case 100: e.orbitYaw = 30f; e.orbitPitch = 15f; break;
             case 104: e.orbitYaw = e.orbitPitch = 0f; e.overlays = false; break;
-            case 109: e.overlays = true; app.im.testCtrl = app.im.testAlt = true; app.im.keyDown(Input.Keys.RIGHT); break;
+            case 109: e.overlays = true; app.im.testCtrl = app.im.testAlt = true;
+                app.im.keyDown(Input.Keys.RIGHT); break;
             case 110: app.im.keyUp(Input.Keys.RIGHT); app.im.testShift = true; app.im.keyDown(Input.Keys.UP); break;
             case 111: app.im.keyUp(Input.Keys.UP); app.im.testShift = false; app.im.keyDown(Input.Keys.PAGE_UP); break;
             case 112: app.im.keyUp(Input.Keys.PAGE_UP); app.im.testCtrl = app.im.testAlt = false; break;
             case 113: moved(e); break;
             case 116: app.im.testCtrl = app.im.testAlt = true; app.im.keyDown(Input.Keys.NUM_0); break;
             case 117: app.im.keyUp(Input.Keys.NUM_0); app.im.testCtrl = app.im.testAlt = false; break;
-            case 118: expect("move: 归位", Math.abs(e.viewMove[0]) + Math.abs(e.viewMove[1]) + Math.abs(e.viewMove[2]), 0f);
+            case 118:
+                expect("move: 归位", Math.abs(e.viewMove[0]) + Math.abs(e.viewMove[1]) + Math.abs(e.viewMove[2]), 0f);
                 kfIn = Math.round(e.beat) + 2f;
                 e.seekBeat(kfIn);
                 e.tlStart = kfIn - 4f;
@@ -188,13 +206,25 @@ final class AutoTest {
             case 201: angDrag(e, 75f); break;
             case 203: app.im.touchUp(at[0], at[1], 0, Input.Buttons.LEFT); break;
             case 204: angTurned(e); break;
-            case 207: e.orbitYaw = e.orbitPitch = 0f; e.scene.mode = 0; finish(); break;
+            case 206: alignShot(e); break;
+            case 207: case 210: bigTap(); break;                        // 「⛶ 大预览」, 「⛶ 还原」
+            case 209: bigOn(); break;
+            case 212: bigOff(); e.orbitYaw = e.orbitPitch = 0f; e.scene.mode = 0; nonePick(e);
+                app.im.keyDown(Input.Keys.ESCAPE);
+                break;
+            case 213: app.im.keyUp(Input.Keys.ESCAPE); noneDone(e); finish(); break;
             default:
         }
     }
 
     /** After the frame (before the buffer swap): screenshots. */
     void after() {
+        if (Gfx.TABLET) {
+            if (frame == 8) shot("t1_editor");
+            if (frame == 11) shot("t2_big");
+            if (frame == 15) shot("t3_none");
+            return;
+        }
         switch (frame) {
             case 8: shot("v1_editor"); break;
             case 13: shot("v2_note"); break;
@@ -228,6 +258,8 @@ final class AutoTest {
             case 192: shot("v27_scene"); break;
             case 201: shot("v28_ring_drag"); break;
             case 205: shot("v29_waypoints"); break;
+            case 206: shot("v30_align"); break;
+            case 209: shot("v31_big"); break;
             default:
         }
     }
@@ -246,12 +278,13 @@ final class AutoTest {
         dir.child("Surface.json").writeString("1", false);
         dir.child("Shallow.json").writeString("2", false);
         dir.child("Deep.json").writeString("3", false);
-        list.writeString((keep != null ? keep : "") + rel + "Deep.json\n" + rel + "Shallow.json\n" + rel + "Surface.json\n",
-            false, "UTF-8");
+        list.writeString((keep != null ? keep : "") + rel + "Deep.json\n" + rel + "Shallow.json\n" + rel
+            + "Surface.json\n", false, "UTF-8");
         boolean done = app.lib.renameCharts(dir);
         String text = list.readString("UTF-8");
         expect("旧文件名: songs still old-named, then an old folder renamed with its assets.txt lines", old * 100
-            + (done && dir.child("Shallow.json").readString().equals("1") && dir.child("Medium.json").readString().equals("2")
+            + (done && dir.child("Shallow.json").readString().equals("1")
+                && dir.child("Medium.json").readString().equals("2")
                 && dir.child("Deep.json").readString().equals("3") && !dir.child("Surface.json").exists() ? 1 : 0)
             + (text.endsWith(rel + "Deep.json\n" + rel + "Medium.json\n" + rel + "Shallow.json\n") ? 10 : 0), 11);
         if (keep != null) list.writeString(keep, false, "UTF-8");
@@ -272,15 +305,28 @@ final class AutoTest {
         expect("备份: the old Deeps went; the newest Deep, the only Abyss and Shallow and autosave stay", left,
             4 + 8 + 16 + 32);
         expect("备份: 迭代次数 untouched", Doc.iterationsIn(dir.child(names[2])), 7);
+        // Kelvin 2026-11-23: what other tools leave (.json.gz, .tmp) counts too; a date alone (-v117) is that day
+        String[] more = {"C/Deep-20261119-v117.json.gz", "C/Deep-20261119-213738.json",
+            "C/Deep-20261120-0136-before-ending147.json", "C/v153.tmp", "C/Deep-v156.json.gz"};
+        for (String n : more) dir.child(n).writeString("x", false, "UTF-8");
+        dir.child(more[3]).file().setLastModified(1798761600000L);      // 2027-01-01: no date in the name
+        dir.child(more[4]).file().setLastModified(1798848000000L);      // 2027-01-02
+        expect("备份: .json.gz and .tmp count, 8 of at most 5, the 3 oldest deleted", Library.trimBackups(dir, 5), 3);
+        int kept = 0;
+        for (int i = 0; i < more.length; i++) if (dir.child(more[i]).exists()) kept += 1 << i;
+        expect("备份: the dated .gz, the older Deep and the .tmp went; the newest .json and the newer .gz stay", kept,
+            4 + 16);
         dir.deleteDirectory();
     }
 
     /** Writes the test chart into the first song's first difficulty and opens it. */
     private void writeAndOpen() {
-        // 制谱器版本号 = 谱面版本 (Kelvin 2026-11-12 06:03「制谱器版本号，format都放在2.1」「这两个要始终同步的」)
+        // 制谱器版本号: the jar's (projectVersion) = CharterApp.VERSION; the chart version is separate since
+        // Kelvin 2026-11-19「谱面版本不变啊，又没有新的元素」
         String jar = CharterApp.class.getPackage().getImplementationVersion();
         if (jar == null) log("制谱器版本号: not run from the jar, not checked");
-        else expect("制谱器版本号 " + jar + " = 谱面版本 " + ChartFormatV7.VERSION, jar.equals(ChartFormatV7.VERSION) ? 1 : 0, 1);
+        else expect("制谱器版本号 " + jar + " = " + CharterApp.VERSION + "（谱面版本 " + ChartFormatV7.VERSION + "）",
+            jar.equals(CharterApp.VERSION) ? 1 : 0, 1);
         if (app.lib.songs.isEmpty()) {
             fail("no songs in the library");
             return;
@@ -311,6 +357,10 @@ final class AutoTest {
         curtain.v.b.segs.add(new Seg(0f, 2f, 0f, 16f, 1f));             // its blur comes in (模糊 b)
         d.vols.add(curtain);
         d.lanes.get(0).o.constant = 0.5f;                               // opacity: a half see-through lane
+        Lane7 fx = d.lanes.get(1);                                      // 轨道的残影 · 故障 · 扭曲 (2026-11-23)
+        fx.trails.add(NoteTrail.of(0.5f, 16f, 0.6f, 1f, NoteTrail.Mode.PATH, 1f, 3f));
+        fx.glitches.add(NoteGlitch.of(0f, 8f, 0.4f, 0.4f, 1f, 8f, 1f, 1f, 0.3f));
+        fx.distortions.add(NoteDistortion.of(2f, 6f, 1f, 1f, 1f));
         w.k.o.constant = 0.25f;                                         // and a faint 浪花
         d.fov.segs.add(new Seg(100f, 101f, 11f, 60f, 1f));              // the camera's view widens, after the shots
         d.sortKeys();
@@ -363,6 +413,14 @@ final class AutoTest {
         expect("shifted copy: its 故障 from", c.glitches.get(0).from(), 3f);
         expect("shifted copy: its 残影 to", c.trails.get(0).to(), 5f);
         expect("the key itself kept: its 扭曲 from", tap.k.distortions.get(0).from(), 2f);
+        Lane7 fx = d.lanes.get(1);
+        expect("lane read: 残影 · 故障 · 扭曲", fx.trails.size() * 100 + fx.glitches.size() * 10 + fx.distortions.size(),
+            111);
+        Doc u = d.copy();
+        u.moveLane(u.lanes.get(1), 2f);
+        expect("moved lane in a copy: its 故障 from", u.lanes.get(1).glitches.get(0).from(), 2f);
+        expect("moved lane in a copy: its 残影 to", u.lanes.get(1).trails.get(0).to(), 5f);
+        expect("the lane itself kept: its 扭曲 from", fx.distortions.get(0).from(), 2f);
     }
 
     private void pick(EditorScreen e, KeyKind kind) {
@@ -375,7 +433,10 @@ final class AutoTest {
         fail("no " + kind + " key to select");
     }
 
-    /** 法向量 n (Kelvin 2026-11-10 17:59, 18:00): copied, written and read by the game, turning the lane as the game does. */
+    /**
+     * 法向量 n (Kelvin 2026-11-10 17:59, 18:00): copied, written and read by the game, turning the lane as the
+     * game does.
+     */
     private void normal() {
         Lane7 l = new Lane7(1, 0f);
         int got = l.facing() ? 1 : 0;
@@ -560,6 +621,104 @@ final class AutoTest {
         expect("move: the eye along the view", (float) off, 0f);
     }
 
+    /** 「Y轴反转」 (Kelvin 2026-11-18): the same drag down turns the view the other way. */
+    private void invertY(EditorScreen e) {
+        boolean was = e.invertY;
+        float[] got = new float[2];
+        for (int i = 0; i < 2; i++) {
+            e.homeView();
+            e.invertY = i == 1;
+            e.orbitDrag(true, 500f, 500f);
+            e.orbitDrag(false, 500f, 540f);
+            got[i] = e.orbitPitch;
+        }
+        e.invertY = was;
+        e.homeView();
+        expect("Y轴反转: a 40 px drag turns the pitch", got[0], 10f);
+        expect("Y轴反转: the same drag, inverted", got[1], -10f);
+    }
+
+    /**
+     * 「对齐」 (Kelvin 2026-11-18): a lane taken 900 back and to 4 from another lane's x takes that x and keeps its z;
+     * off, it keeps 4. Left in place for the screenshot, turned 30° · 20°.
+     */
+    private void alignShot(EditorScreen e) {
+        Doc d = e.s.doc;
+        float[] lf = new float[Scene.LF];
+        int k = -1, j = -1;
+        for (int i = 0; i < d.lanes.size(); i++) {                    // k: the first lane; j: the one nearest x 0
+            Scene.laneFrame(d.lanes.get(i), e.beat, lf);
+            if (d.lanes.get(i).g != 0 || Math.abs(lf[Scene.W]) <= 0.5f) continue;
+            float x = d.lanes.get(i).v.x.at(e.beat);
+            if (k < 0) k = i;
+            else if (Math.abs(x - d.lanes.get(k).v.x.at(e.beat)) > 200f
+                && (j < 0 || Math.abs(x) < Math.abs(d.lanes.get(j).v.x.at(e.beat)))) j = i;
+        }
+        if (j < 0) {
+            fail("对齐: two lanes apart at the playhead");
+            return;
+        }
+        Lane7 l = d.lanes.get(k);
+        e.homeView();
+        e.orbitYaw = 30f;
+        e.orbitPitch = 20f;
+        e.insp.tab = Inspector.LANE;
+        e.s.laneSel = l.id;
+        e.scene.mode = 0;
+        e.sc.look(d.camera, d.fov, e.beat, 30f, 20f, 1f, -1, null);
+        float xj = d.lanes.get(j).v.x.at(e.beat), z = l.v.z.at(e.beat) + 900f;
+        float[] from = {l.v.x.at(e.beat), l.v.y.at(e.beat), l.v.z.at(e.beat)};
+        float[] to = {xj + 4f, from[1], z};
+        e.alignOn = false;
+        e.align(l, to, from, 7);
+        expect("对齐: off, it stays 4 away", to[0], xj + 4f);
+        e.alignOn = true;
+        e.align(l, to, from, 7);
+        expect("对齐: 4 from another lane's x, takes it", to[0], xj);
+        expect("对齐: z 900 from the rest, kept", to[2], z);
+        expect("对齐: noted", e.alignTo[0], j);
+        Doc.setAt(l.v.x, e.beat, to[0]);
+        Doc.setAt(l.v.z, e.beat, to[2]);                          // on for the screenshot, not saved
+    }
+
+    /** 「⛶ 大预览」 / 「⛶ 还原」 (Kelvin 2026-11-18): a tap on the top of the preview's button column. */
+    private void bigTap() {
+        if (!EditorScreen.BIG) bigWas = EditorScreen.PH;
+        float k = Gdx.graphics.getWidth() / Gfx.W;                      // canvas to window (the tablet's is bigger)
+        click(Math.round((EditorScreen.PV_COL_X + EditorScreen.PV_BTN_W * 0.5f) * k),
+            Math.round((EditorScreen.PV_COL_Y + 12f) * k));
+    }
+
+    private void bigOn() {
+        expect("大预览: on", EditorScreen.BIG ? 1f : 0f, 1f);
+        expect("大预览: the preview's height", EditorScreen.PH, Gfx.TABLET ? 716f : 971f);
+    }
+
+    private void bigOff() {
+        expect("大预览: 还原", EditorScreen.BIG ? 1f : 0f, 0f);
+        expect("大预览: the preview's height back", EditorScreen.PH, bigWas);
+    }
+
+    /** 全不选 (Kelvin 2026-11-19): all the keys, a lane and a veil picked first. */
+    private void nonePick(EditorScreen e) {
+        e.selectAll();
+        e.s.laneSel = e.s.doc.lanes.get(0).id;
+        if (!e.s.doc.vols.isEmpty()) e.s.volSel = e.s.doc.vols.get(0).uid;
+        keysBefore = e.s.doc.keys.size();
+        expect("全不选: something picked first", e.anyPicked() ? 1f : 0f, 1f);
+    }
+
+    /** The tablet's 全不选, beside 全选 in the touch bar under the preview. */
+    private void noneTap() {
+        float k = Gdx.graphics.getWidth() / Gfx.W;
+        click(Math.round((EditorScreen.PX + 390f) * k), Math.round((EditorScreen.PY + EditorScreen.PH + 30f) * k));
+    }
+
+    private void noneDone(EditorScreen e) {
+        expect("全不选: nothing picked (keys, lanes, groups, veils)", e.anyPicked() ? 1f : 0f, 0f);
+        expect("全不选: the keys themselves stay", e.s.doc.keys.size(), keysBefore);
+    }
+
     private void cubeClicked(EditorScreen e, int k) {
         expect("cube click: view", e.viewPreset, k);
         log(String.format(Locale.ROOT, "cube: clicked %s, looking from yaw %.1f°, pitch %.1f°", Scene.VIEW_NAMES[k],
@@ -609,7 +768,8 @@ final class AutoTest {
         e.undo();
         e.checks.update(e.s);
         expect("checks after undo", e.checks.problems, 0);
-        e.s.mark();                                                     // only the jump back to 0 left: 水雷 from the start
+        // only the jump back to 0 left: 水雷 from the start
+        e.s.mark();
         Fn m = e.s.doc.lanes.get(0).m;
         Doc.span(m, 2f, 3f, 1f);
         m.segs.remove(0);
@@ -658,7 +818,8 @@ final class AutoTest {
                     Session ses = Session.open(app.lib, so, df);
                     log("old chart " + so.name() + " " + df.label() + ": " + ses.doc.lanes.size() + " lanes, "
                         + ses.doc.keys.size() + " keys; note: " + ses.loadNote);
-                    expect("old chart: saved as the current version on first open", Session.needsRefresh(Session.header(f)) ? 1 : 0, 0);
+                    expect("old chart: saved as the current version on first open",
+                        Session.needsRefresh(Session.header(f)) ? 1 : 0, 0);
                     expect("old chart: nothing left unsaved", ses.dirty ? 1 : 0, 0);
                     // older 2.x files too (Kelvin 2026-11-11 02:36「后续每次更新一个版本的时候，你都要确保其他人第一次打开旧谱自动存成最新版本」):
                     // a 2.0 one, a 2.1 one whose format is still a number (04:14「文件里的format也改成2.0」) and a
@@ -669,8 +830,10 @@ final class AutoTest {
                         f.writeString(older, false, "UTF-8");
                         ses = Session.open(app.lib, so, df);
                         log("format " + was + ": " + ses.loadNote);
-                        expect("format " + was + ": saved as " + Library.version() + " on first open, nothing left unsaved",
-                            (older.equals(now) ? 100 : 0) + (ses.dirty ? 10 : 0) + (Session.needsRefresh(Session.header(f)) ? 1 : 0), 0);
+                        expect("format " + was + ": saved as " + Library.version()
+                                + " on first open, nothing left unsaved",
+                            (older.equals(now) ? 100 : 0) + (ses.dirty ? 10 : 0)
+                                + (Session.needsRefresh(Session.header(f)) ? 1 : 0), 0);
                     }
                     app.show(new EditorScreen(app, ses));
                 } catch (Exception ex) {
@@ -870,7 +1033,9 @@ final class AutoTest {
             Scene.laneFrame(d.lanes.get(i), e.beat, lf);
             float[] p = Math.abs(lf[Scene.W]) > 0.5f ? onLane(e, i, 0.5f) : null;
             if (p != null && p[0] > EditorScreen.PX + 300f && p[0] < EditorScreen.PX + EditorScreen.PW - 300f
-                && p[1] > EditorScreen.PY + 60f && p[1] < EditorScreen.PY + EditorScreen.PH - 20f) on.add(d.lanes.get(i).id);
+                && p[1] > EditorScreen.PY + 60f && p[1] < EditorScreen.PY + EditorScreen.PH - 20f) {
+                on.add(d.lanes.get(i).id);
+            }
         }
         if (on.size() < 2) {
             fail("组: two lanes on screen to group");
@@ -897,8 +1062,8 @@ final class AutoTest {
             return;
         }
         grpId = gr.id;
-        expect("成组: both lanes in it", (d.lane(grpLanes[0]).g == grpId ? 1 : 0) + (d.lane(grpLanes[1]).g == grpId ? 1 : 0),
-            2f);
+        expect("成组: both lanes in it",
+            (d.lane(grpLanes[0]).g == grpId ? 1 : 0) + (d.lane(grpLanes[1]).g == grpId ? 1 : 0), 2f);
         expect("成组: nothing moved", worldDiff(e, grpWorld) < 0.01f ? 0f : worldDiff(e, grpWorld), 0f);
         expect("成组: on the 场景 page", e.insp.tab, Inspector.SCENE);
         float[] p = onLane(e, d.laneIndex(grpLanes[0]), 0.5f);

@@ -354,8 +354,10 @@ public final class Library {
                 String text = list.readString("UTF-8"), q = "(?mi)^" + java.util.regex.Pattern.quote(rel + "/");
                 if (java.util.regex.Pattern.compile(q + "Surface\\.json$").matcher(text).find()) {
                     list.writeString(text
-                        .replaceAll(q + "Shallow\\.json$", java.util.regex.Matcher.quoteReplacement(rel + "/Medium.json"))
-                        .replaceAll(q + "Surface\\.json$", java.util.regex.Matcher.quoteReplacement(rel + "/Shallow.json")),
+                        .replaceAll(q + "Shallow\\.json$",
+                            java.util.regex.Matcher.quoteReplacement(rel + "/Medium.json"))
+                        .replaceAll(q + "Surface\\.json$",
+                            java.util.regex.Matcher.quoteReplacement(rel + "/Shallow.json")),
                         false, "UTF-8");
                 }
             } catch (RuntimeException e) {
@@ -377,7 +379,9 @@ public final class Library {
         if (!s.oldNames) files = dir.list();
         for (Difficulty d : Difficulty.values()) {
             for (FileHandle f : files) {
-                if (!f.isDirectory() && f.name().equalsIgnoreCase(d.fileName(s.oldNames))) s.diffs[d.ordinal()].file = f;
+                if (!f.isDirectory() && f.name().equalsIgnoreCase(d.fileName(s.oldNames))) {
+                    s.diffs[d.ordinal()].file = f;
+                }
             }
         }
         // song-level text comes from Shallow, else Surface, else the first chart (CHART_FORMAT §1)
@@ -591,15 +595,17 @@ public final class Library {
     /** At most this many backups stay (Kelvin 2026-11-12 06:52「我建议备份数量超过100个自动清理」). */
     public static final int MAX_BACKUPS = 100;
 
-    /** A backup's name: chart, date, time (HHmm or HHmmss), then anything ("-before-red75"). */
+    /** A backup's name: chart, date, maybe a time (HHmm or HHmmss), then anything ("-before-red75", "-v117"). */
     private static final java.util.regex.Pattern STAMPED =
-        java.util.regex.Pattern.compile("(.*?)-(\\d{8})-(\\d{4}(?:\\d{2})?)(?:\\D.*)?");
+        java.util.regex.Pattern.compile("(.*?)-(\\d{8})(?:-(\\d{4}(?:\\d{2})?)(?!\\d))?(?:\\D.*)?");
 
     /**
-     * Deletes the oldest backups while there are more than {@code max}. Backups are the files in the song folders
-     * of {@code backups}; autosave is not counted and never deleted, and each chart keeps at least its newest
-     * backup. A chart's 迭代次数 is kept in the chart file itself, so it does not change (Kelvin 06:52「迭代次数
-     * 那个还是不变，每次加一」). Oldest = by the date in the name, else by when the file was written.
+     * Deletes the oldest backups while there are more than {@code max}. Backups are all the files in the song
+     * folders of {@code backups}, the editor's .json copies and whatever other tools left there (.json.gz, .tmp:
+     * Kelvin 2026-11-23, My Soul had 119 of which only 89 were .json, so it never started); autosave is not counted
+     * and never deleted, and each chart keeps at least its newest .json backup. A chart's 迭代次数 is kept in the
+     * chart file itself, so it does not change (Kelvin 06:52「迭代次数那个还是不变，每次加一」). Oldest = by the date
+     * in the name (a date alone counts as 00:00), else by when the file was written.
      * @return how many were deleted
      */
     public static int trimBackups(FileHandle backups, int max) {
@@ -607,10 +613,11 @@ public final class Library {
         HashMap<String, FileHandle> newest = new HashMap<>();
         for (FileHandle song : backups.list()) {
             if (!song.isDirectory() || song.name().equals("autosave")) continue;
-            for (FileHandle f : song.list(".json")) {
+            for (FileHandle f : song.list()) {
+                if (f.isDirectory()) continue;
                 all.add(f);
-                java.util.regex.Matcher m = STAMPED.matcher(f.nameWithoutExtension());
-                String key = song.name() + "/" + (m.matches() ? m.group(1) : f.name());
+                if (!f.name().endsWith(".json")) continue;
+                String key = song.name() + "/" + chartOf(f);
                 FileHandle n = newest.get(key);
                 if (n == null || when(f).compareTo(when(n)) > 0) newest.put(key, f);
             }
@@ -631,8 +638,20 @@ public final class Library {
     /** @return when a backup was made, as yyyyMMddHHmmss: from its name when it has a date, else its file time */
     private static String when(FileHandle f) {
         java.util.regex.Matcher m = STAMPED.matcher(f.nameWithoutExtension());
-        if (m.matches()) return m.group(2) + (m.group(3).length() == 4 ? m.group(3) + "00" : m.group(3));
+        if (m.matches()) {
+            String t = m.group(3);
+            return m.group(2) + (t == null ? "000000" : t.length() == 4 ? t + "00" : t);
+        }
         return new SimpleDateFormat("yyyyMMddHHmmss", Locale.ROOT).format(new Date(f.lastModified()));
+    }
+
+    /** @return the chart a backup is of: its name before the date, else before the first '-' */
+    private static String chartOf(FileHandle f) {
+        String n = f.nameWithoutExtension();
+        java.util.regex.Matcher m = STAMPED.matcher(n);
+        if (m.matches()) return m.group(1);
+        int i = n.indexOf('-');
+        return i > 0 ? n.substring(0, i) : n;
     }
 
     /** A chart file read for editing: the document and a note about how it was read (null = as it was). */
@@ -659,7 +678,7 @@ public final class Library {
         return convertOld(f, bytes, song, d);
     }
 
-    /** @return the chart version files are saved as, the {@code "format"} they write: "2.1" (Kelvin 2026-11-11 04:19) */
+    /** @return the chart version files are saved as, the {@code "format"} they write ({@link ChartFormatV7#VERSION}) */
     static String version() {
         return ChartFormatV7.VERSION;
     }

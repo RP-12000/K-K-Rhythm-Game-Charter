@@ -67,6 +67,11 @@ public final class Doc {
     public final Fn3 camera = new Fn3(0f, 0f, -Chart7.CAMERA_DIST);
     /** The camera's vertical field of view, degrees (default 11, used clamped to 1…150). */
     public final Fn fov = new Fn(11f);
+    /**
+     * 隐形全屏判定 (chart version 2.5, Kelvin 2026-11-22 22:29「这个参数只有在编辑器里能看到，游戏内没有提示」): beat ranges
+     * {ti, tf}, [ti, tf), in which keys take a press anywhere on the screen ({@link Chart7#hiddenFullScreen}).
+     */
+    public final ArrayList<float[]> hidden = new ArrayList<>();
     /** 轨道名字 (editor-only, Kelvin 2026-11-07): lanes not called by their id, by id. */
     public final TreeMap<Integer, String> names = new TreeMap<>();
     /** The editor block's other keys, kept as read. */
@@ -177,9 +182,16 @@ public final class Doc {
         for (Group7 g : groups) d.groups.add(g.copy());
         copyFn3(camera, d.camera);
         copyFn(fov, d.fov);
+        for (float[] r : hidden) d.hidden.add(r.clone());
         d.names.putAll(names);
         d.extra.putAll(extra);
         return d;
+    }
+
+    /** @return whether beat {@code b} is in a range of {@link #hidden} */
+    public boolean hiddenAt(float b) {
+        for (float[] r : hidden) if (b >= r[0] && b < r[1]) return true;
+        return false;
     }
 
     /** Copies {@code src}'s constant and segments into {@code dst} (whose default stays). */
@@ -211,6 +223,9 @@ public final class Doc {
         copyFn(l.o, c.o);
         copyFn(l.m, c.m);
         copyFn(l.l, c.l);
+        c.trails = listCopy(l.trails);              // 残影 · 故障 · 扭曲 of the lane itself (Kelvin 2026-11-23)
+        c.glitches = listCopy(l.glitches);
+        c.distortions = listCopy(l.distortions);
         return c;
     }
 
@@ -224,6 +239,7 @@ public final class Doc {
         copyFn(k.h, c.h);
         copyFn(k.H, c.H);
         copyFn(k.o, c.o);
+        copyFn(k.t, c.t);                           // 厚度 (chart version 2.3)
         c.trails = listCopy(k.trails);              // 残影 · 故障 · 扭曲 (game 7.228): their segments are fixed values
         c.glitches = listCopy(k.glitches);
         c.distortions = listCopy(k.distortions);
@@ -644,9 +660,17 @@ public final class Doc {
         });
     }
 
-    /** Moves lane {@code l}'s functions and the keys that go with it ({@link #boundTo}) by {@code by} beats. */
+    /**
+     * Moves lane {@code l}'s functions, its 残影 · 故障 · 扭曲 ranges and the keys that go with it ({@link #boundTo}) by
+     * {@code by} beats.
+     */
     public void moveLane(Lane7 l, float by) {
         for (Fn f : fns(l)) shift(f, by);
+        if (by != 0f) {
+            for (int i = 0; i < l.trails.size(); i++) l.trails.set(i, trail(l.trails.get(i), by));
+            for (int i = 0; i < l.glitches.size(); i++) l.glitches.set(i, glitch(l.glitches.get(i), by));
+            for (int i = 0; i < l.distortions.size(); i++) l.distortions.set(i, distortion(l.distortions.get(i), by));
+        }
         for (DKey k : boundTo(l.id)) shiftKey(k.k, by);
         sortKeys();
     }
@@ -1456,6 +1480,7 @@ public final class Doc {
         d.groups.addAll(c.groups);
         copyFn3(c.camera, d.camera);
         copyFn(c.fov, d.fov);
+        for (float[] r : c.hiddenFullScreen) d.hidden.add(r.clone());
         if (c.editor != null) {
             for (Map.Entry<String, Object> e : c.editor.entrySet()) {
                 if ("iterations".equals(e.getKey())) {
@@ -1503,6 +1528,7 @@ public final class Doc {
         for (Group7 g : groups) c.groups.add(g.copy());
         copyFn3(camera, c.camera);
         copyFn(fov, c.fov);
+        for (float[] r : hidden) c.hiddenFullScreen.add(r.clone());
         LinkedHashMap<String, Object> ed = new LinkedHashMap<>();
         ed.put("iterations", (long) iterations);
         if (!names.isEmpty()) {
