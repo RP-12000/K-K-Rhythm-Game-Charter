@@ -34,9 +34,6 @@ public final class Im extends InputAdapter {
     private int rawPresses, rawReleases, rawButton;
     private float rawScroll;
     private boolean lifted;
-    /** A second finger on a touch screen and where it is (two fingers turn the 3D view, Kelvin 2026-11-08 02:16). */
-    private boolean rawTwo;
-    private float rawX2, rawY2;
     private final StringBuilder rawTyped = new StringBuilder();
     private final IntArray rawKeys = new IntArray();
 
@@ -45,11 +42,6 @@ public final class Im extends InputAdapter {
     public boolean down, pressed, released, rightPressed;
     public float wheel;
     public boolean ctrl, shift, alt;
-    /** Two fingers are down (a touch screen), and their midpoint. */
-    public boolean two;
-    public float twoX, twoY;
-    /** Self-test: Alt, Ctrl and Shift count as held. */
-    public boolean testAlt, testCtrl, testShift;
     public final IntArray keys = new IntArray();
     private String typed = "";
     /** True while a popup or modal owns the mouse (normal widgets see no hover). */
@@ -78,8 +70,6 @@ public final class Im extends InputAdapter {
     private Object popupDoneId;
     private int popupDone = -1;
     private Modal modal;
-    /** A dialog its owner draws over the whole screen (the curve editor): it alone gets the mouse and the keys. */
-    public Runnable panel;
     private boolean chosenByEnter;
     private String toast;
     private float toastT;
@@ -114,12 +104,6 @@ public final class Im extends InputAdapter {
 
     // ================================================================== InputProcessor
 
-    private void second(int sx, int sy) {
-        vp.unproject(v.set(sx, sy));
-        rawX2 = v.x;
-        rawY2 = Gfx.H - v.y;
-    }
-
     private void move(int sx, int sy) {
         vp.unproject(v.set(sx, sy));
         rawX = v.x;
@@ -128,12 +112,7 @@ public final class Im extends InputAdapter {
 
     @Override
     public boolean touchDown(int screenX, int screenY, int pointer, int button) {
-        if (pointer == 1) {
-            second(screenX, screenY);
-            rawTwo = true;
-            return true;
-        }
-        if (pointer > 0) return true; // one finger at a time on a touch screen (a second one only turns the view)
+        if (pointer > 0) return true; // one finger at a time on a touch screen
         move(screenX, screenY);
         if (button == Input.Buttons.LEFT) {
             rawDown = true;
@@ -146,7 +125,6 @@ public final class Im extends InputAdapter {
 
     @Override
     public boolean touchUp(int screenX, int screenY, int pointer, int button) {
-        if (pointer == 1) rawTwo = false;
         if (pointer > 0) return true;
         move(screenX, screenY);
         if (button == Input.Buttons.LEFT) {
@@ -159,7 +137,6 @@ public final class Im extends InputAdapter {
 
     @Override
     public boolean touchDragged(int screenX, int screenY, int pointer) {
-        if (pointer == 1) second(screenX, screenY);
         if (pointer > 0) return true;
         move(screenX, screenY);
         return true;
@@ -196,11 +173,6 @@ public final class Im extends InputAdapter {
         my = rawY;
         int presses = rawPresses % 1000;
         rightPressed = rawPresses >= 1000;
-        two = rawTwo && rawDown;
-        if (two) {
-            twoX = (rawX + rawX2) * 0.5f;
-            twoY = (rawY + rawY2) * 0.5f;
-        }
         pressed = presses > 0;
         released = rawReleases > 0;
         down = rawDown || (pressed && !released);
@@ -217,69 +189,21 @@ public final class Im extends InputAdapter {
         keys.clear();
         keys.addAll(rawKeys);
         rawKeys.clear();
-        stepRepeat(heldKey(), delta);
-        ctrl = testCtrl || Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT)
-            || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT) || Gdx.input.isKeyPressed(Input.Keys.SYM);
-        shift = testShift || Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT)
-            || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
-        alt = testAlt || Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
-        blocked = modal != null || panel != null || (popupId != null && popupRect.contains(mx, my));
+        ctrl = Gdx.input.isKeyPressed(Input.Keys.CONTROL_LEFT) || Gdx.input.isKeyPressed(Input.Keys.CONTROL_RIGHT)
+            || Gdx.input.isKeyPressed(Input.Keys.SYM);
+        shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
+        alt = Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
+        blocked = modal != null || (popupId != null && popupRect.contains(mx, my));
         focusLost = null;
         if (pressed && focus != null && !focusRect.contains(pressX, pressY)) {
             focusLost = focus;
             lostText = buf.toString();
         }
         focusSeen = false;
-        focusHint = null;
         order.clear();
         cursor = Cursor.SystemCursor.Arrow;
         if (toastT > 0f) toastT -= delta;
         clips.clear();
-    }
-
-    // ---- 长按方向键 (Kelvin 2026-11-08 06:46「对于输入框，我有时候长按左/右箭头没法连续移动光标」)
-
-    /**
-     * Keys pressed again while held: the desktop window repeats only typed characters (they come again to
-     * {@link #keyTyped}), so a held arrow moved the caret one step. Arrows always; Backspace and Delete while a field
-     * has the focus (held on the canvas, Delete would go on to the selection); {@link #repeatAlso} off the fields.
-     */
-    private static final int[] ARROWS = {Input.Keys.LEFT, Input.Keys.RIGHT, Input.Keys.UP, Input.Keys.DOWN},
-        ERASE = {Input.Keys.BACKSPACE, Input.Keys.FORWARD_DEL};
-    private static final float REPEAT_DELAY = 0.4f, REPEAT_EVERY = 0.04f;
-    /** More keys repeated off the fields (the editor's W A S D while a node of a 轨迹 is picked), or null. */
-    public int[] repeatAlso;
-    /** Self-test: the key taken as held, −1 none. */
-    public int testHeld = -1;
-    private int repeatKey = -1;
-    private float repeatT;
-
-    /** @return the key held now that repeats, −1 none */
-    private int heldKey() {
-        if (testHeld >= 0) return testHeld;
-        for (int k : ARROWS) if (Gdx.input.isKeyPressed(k)) return k;
-        if (focus != null) {
-            for (int k : ERASE) if (Gdx.input.isKeyPressed(k)) return k;
-        } else if (repeatAlso != null) {
-            for (int k : repeatAlso) if (Gdx.input.isKeyPressed(k)) return k;
-        }
-        return -1;
-    }
-
-    /** Adds the presses key {@code held} makes this frame: the first after a short wait, then one every 40 ms. */
-    private void stepRepeat(int held, float delta) {
-        if (held != repeatKey || held >= 0 && keys.contains(held)) {   // another key, or pressed again: wait again
-            repeatKey = held;
-            repeatT = REPEAT_DELAY;
-            return;
-        }
-        if (held < 0) return;
-        repeatT -= delta;
-        for (int i = 0; repeatT <= 0f && i < 3; i++) {
-            keys.add(held);
-            repeatT += REPEAT_EVERY;
-        }
-        if (repeatT <= 0f) repeatT = REPEAT_EVERY;                      // a long frame: no burst after it
     }
 
     /** Ends the frame: clears a press nobody claimed, applies the cursor. */
@@ -330,11 +254,6 @@ public final class Im extends InputAdapter {
         return focus != null;
     }
 
-    /** @return what is typed in field id so far while it has the focus (a search filtering as you type), else null */
-    public String live(Object id) {
-        return id.equals(focus) ? buf.toString() : null;
-    }
-
     public void cursor(Cursor.SystemCursor c) {
         cursor = c;
     }
@@ -344,23 +263,8 @@ public final class Im extends InputAdapter {
         if (inside(x, y, w, h)) blocked = true;
     }
 
-    /**
-     * A floating window drawn after the widgets it covers ({@link #block}ed for them): its own widgets get the mouse
-     * again, except under a popup. @return the state to hand {@link #drop} after the window
-     */
-    public boolean lift() {
-        boolean was = blocked;
-        blocked = modal != null || panel != null || popupId != null && popupRect.contains(mx, my);
-        return was;
-    }
-
-    /** Ends {@link #lift}: what is drawn after the window is blocked as before. */
-    public void drop(boolean was) {
-        blocked = was;
-    }
-
     public boolean modalOpen() {
-        return modal != null || panel != null;
+        return modal != null;
     }
 
     public boolean popupOpen() {
@@ -571,8 +475,6 @@ public final class Im extends InputAdapter {
         }
         if (click(id, x, y, w, h) || id.equals(focusNext)) {
             focusNext = null;
-            askHint = numeric ? slashHint : null;
-            askBeats = numeric && slashBeats;
             ask(id, value, unit, numeric);
         }
         g.box(x, y, w, h, 5f, Gfx.FIELD, id.equals(askId) ? Gfx.GND : border != null ? border : Gfx.BTN_LINE);
@@ -583,22 +485,16 @@ public final class Im extends InputAdapter {
 
     private Object askId, typedId;
     private String typedText;
-    /** The {@code /} hint of the number field being asked for on the tablet, and whether it is a beat field. */
-    private String askHint;
-    private boolean askBeats;
     boolean textBox = Gdx.app.getType() == Application.ApplicationType.Android;
+
+    void answer(Object id, String text) {
+        askId = null;
+        typedId = id;
+        typedText = text;
+    }
 
     private void ask(Object id, String value, String unit, boolean numeric) {
         askId = id;
-        if (numeric && askHint != null && platform != null) {
-            platform.numberInput("输入数字", value, askHint, askBeats, text -> {
-                if (!id.equals(askId)) return;
-                askId = null;
-                typedId = id;
-                typedText = text == null ? null : text.trim();
-            });
-            return;
-        }
         Gdx.input.getTextInput(new Input.TextInputListener() {
             @Override public void input(String text) {
                 if (!id.equals(askId)) return;
@@ -607,7 +503,7 @@ public final class Im extends InputAdapter {
                 StringBuilder sb = new StringBuilder();
                 for (char ch : text.toCharArray()) {
                     if (ch == '\n' || ch == '\r') sb.append(' ');
-                    else if (!numeric || NUM_CHARS.indexOf(ch) >= 0) sb.append(ch);
+                    else if (!numeric || "0123456789.-+eE".indexOf(ch) >= 0) sb.append(ch);
                 }
                 typedText = sb.toString().trim();
             }
@@ -789,7 +685,7 @@ public final class Im extends InputAdapter {
             char ch = typed.charAt(i);
             if (ch == '\r' || ch == '\n') continue; // Enter is handled once by keyDown.
             if (ch < 32 || ch == 127 || ctrl && !alt) continue;
-            if (numeric && NUM_CHARS.indexOf(ch) < 0) continue;
+            if (numeric && "0123456789.-+eE".indexOf(ch) < 0) continue;
             if (!changedByTyping) pushTextUndo();
             changedByTyping = true;
             replaceSelection(String.valueOf(ch));
@@ -801,9 +697,7 @@ public final class Im extends InputAdapter {
                 switch (k) {
                     case Input.Keys.A: selectAll(); continue;
                     case Input.Keys.C:
-                        if (hasSelection()) {
-                            Gdx.app.getClipboard().setContents(buf.substring(selectionStart(), selectionEnd()));
-                        }
+                        if (hasSelection()) Gdx.app.getClipboard().setContents(buf.substring(selectionStart(), selectionEnd()));
                         continue;
                     case Input.Keys.X:
                         if (hasSelection()) {
@@ -819,7 +713,7 @@ public final class Im extends InputAdapter {
                             if (numeric) {
                                 StringBuilder filtered = new StringBuilder();
                                 for (int n = 0; n < clip.length(); n++)
-                                    if (NUM_CHARS.indexOf(clip.charAt(n)) >= 0) filtered.append(clip.charAt(n));
+                                    if ("0123456789.-+eE".indexOf(clip.charAt(n)) >= 0) filtered.append(clip.charAt(n));
                                 clip = filtered.toString();
                             }
                             pushTextUndo(); replaceSelection(clip); preferredColumn = -1;
@@ -847,15 +741,11 @@ public final class Im extends InputAdapter {
                     case Input.Keys.END: setCaret(buf.length(), shift); preferredColumn = -1; continue;
                     case Input.Keys.BACKSPACE:
                         if (hasSelection()) { pushTextUndo(); deleteSelection(); }
-                        else if (caret > 0) {
-                            pushTextUndo(); buf.delete(wordLeft(caret), caret); caret = wordLeft(caret);
-                        }
+                        else if (caret > 0) { pushTextUndo(); buf.delete(wordLeft(caret), caret); caret = wordLeft(caret); }
                         preferredColumn = -1; continue;
                     case Input.Keys.FORWARD_DEL:
                         if (hasSelection()) { pushTextUndo(); deleteSelection(); }
-                        else if (caret < buf.length()) {
-                            pushTextUndo(); int end = wordRight(caret); buf.delete(caret, end);
-                        }
+                        else if (caret < buf.length()) { pushTextUndo(); int end = wordRight(caret); buf.delete(caret, end); }
                         preferredColumn = -1; continue;
                     default:
                 }
@@ -870,8 +760,7 @@ public final class Im extends InputAdapter {
                     else if (caret < buf.length()) { pushTextUndo(); buf.deleteCharAt(caret); }
                     preferredColumn = -1; break;
                 case Input.Keys.LEFT:
-                    setCaret(hasSelection() && !shift ? selectionStart() : caret - 1, shift);
-                    preferredColumn = -1; break;
+                    setCaret(hasSelection() && !shift ? selectionStart() : caret - 1, shift); preferredColumn = -1; break;
                 case Input.Keys.RIGHT:
                     setCaret(hasSelection() && !shift ? selectionEnd() : caret + 1, shift); preferredColumn = -1; break;
                 case Input.Keys.UP:
@@ -881,8 +770,7 @@ public final class Im extends InputAdapter {
                 case Input.Keys.HOME:
                     setCaret(ctrl ? 0 : multiline ? lineStart(buf, caret) : 0, shift); preferredColumn = -1; break;
                 case Input.Keys.END:
-                    setCaret(ctrl ? buf.length() : multiline ? lineEnd(buf, caret) : buf.length(), shift);
-                    preferredColumn = -1; break;
+                    setCaret(ctrl ? buf.length() : multiline ? lineEnd(buf, caret) : buf.length(), shift); preferredColumn = -1; break;
                 case Input.Keys.ENTER:
                 case Input.Keys.NUMPAD_ENTER:
                     if (multiline && !ctrl) {
@@ -910,126 +798,22 @@ public final class Im extends InputAdapter {
     }
 
     public float num(Object id, float x, float y, float w, float h, float value, String unit, Color border) {
-        float sv = slashNext;
-        String sh = slashNextHint;
-        boolean sb = slashNextBeats, set = slashSet;
-        slashSet = false;
-        slashNext = Float.NaN;
-        slashNextHint = null;
-        if (!set && "拍".equals(unit) && !Float.isNaN(slashBeat)) {     // any 拍 field: / = the playhead
-            sv = slashBeat;
-            sh = beatHint(slashBeat, "");
-            sb = true;
-        }
-        slashHint = sh;
-        slashBeats = sb;
         String s = field(id, x, y, w, h, fmt(value), unit, true, border);
-        slashHint = null;
-        slashBeats = false;
-        if (sh != null && id.equals(focus)) {
-            focusHint = sh;
-            focusHintRect.set(x, y, w, h);
-        }
         if (s == null) return Float.NaN;
-        return parse(s, sv);
-    }
-
-    // ---- 特殊编号 /: the playhead (Kelvin 2026-11-05, tester feedback)
-
-    /** Characters a number field takes: digits, sign, point, exponent and {@code /} for the playhead. */
-    static final String NUM_CHARS = "0123456789.-+eE/";
-    /** The playhead's beat on the snap grid, set by the editor every frame; NaN = none. */
-    public float slashBeat = Float.NaN;
-    private float slashNext = Float.NaN;
-    private String slashNextHint, slashHint, focusHint;
-    private boolean slashNextBeats, slashBeats, slashSet;
-    private final Rectangle focusHintRect = new Rectangle();
-
-    /**
-     * Sets what {@code /} means in the next {@link #num} field: {@code value}, explained by {@code hint} under the
-     * field (and in the tablet's number box, which adds the playhead and ±1/4 buttons when {@code beats}).
-     * A NaN value turns {@code /} off for that field, even a 拍 one.
-     */
-    public void slash(float value, String hint, boolean beats) {
-        slashSet = true;
-        slashNext = value;
-        slashNextHint = Float.isNaN(value) ? null : hint;
-        slashNextBeats = beats;
-    }
-
-    /** @return the hint for a beat field whose {@code /} is {@code b} ({@code what}: e.g. "距判定 "). */
-    static String beatHint(float b, String what) {
-        return "/ = 播放头 " + what + fmt(b) + " 拍，/+1 = 后一拍，/-0.5 = 前半拍";
-    }
-
-    /**
-     * Reads a number field: a plain number, or {@code /} (= {@code slash}) optionally followed by {@code +k} or
-     * {@code -k}. {@code /2} and {@code 1/4} are refused so they are not mistaken for a division.
-     * @return the value, or NaN with a toast
-     */
-    float parse(String text, float slash) {
-        String t = text.trim();
-        if (t.isEmpty()) return Float.NaN;
-        int at = t.indexOf('/');
-        if (at < 0) {
-            try {
-                float f = Float.parseFloat(t);
-                return Float.isFinite(f) ? f : Float.NaN;
-            } catch (NumberFormatException e) {
-                toast("不是有效的数字：" + text);
-                return Float.NaN;
-            }
-        }
-        if (Float.isNaN(slash)) {
-            toast("这个框不认 /（/ 只用在拍数和运动的数值里）");
-            return Float.NaN;
-        }
-        String rest = t.substring(at + 1).trim();
-        if (at > 0 || rest.indexOf('/') >= 0 || !rest.isEmpty() && rest.charAt(0) != '+' && rest.charAt(0) != '-') {
-            toast("/ 后面只能接 + 或 -，比如 /+1、/-0.5");
-            return Float.NaN;
-        }
-        if (rest.isEmpty()) return slash;
         try {
-            float d = Float.parseFloat(rest.substring(1).trim());
-            return Float.isFinite(d) ? slash + (rest.charAt(0) == '-' ? -d : d) : Float.NaN;
+            float f = Float.parseFloat(s.trim());
+            return Float.isFinite(f) ? f : Float.NaN;
         } catch (NumberFormatException e) {
-            toast("不是有效的数字：" + text);
+            toast("不是有效的数字：" + s);
             return Float.NaN;
         }
-    }
-
-    /**
-     * The tablet number box's +1/4 and −1/4: moves {@code text} by {@code by}, keeping a {@code /} form
-     * ({@code "/"} → {@code "/+0.25"}) and starting from {@code /} when the text is not a number.
-     */
-    public static String nudge(String text, float by) {
-        String t = text == null ? "" : text.trim();
-        if (!t.startsWith("/")) {
-            try {
-                return fmt(Float.parseFloat(t) + by);
-            } catch (NumberFormatException e) {
-                t = "/";
-            }
-        }
-        float off = 0f;
-        String rest = t.substring(1).trim();
-        try {
-            float sign = rest.startsWith("-") ? -1f : 1f;
-            if (rest.length() > 1) off = sign * Float.parseFloat(rest.substring(1).trim());
-        } catch (NumberFormatException e) {
-            off = 0f;
-        }
-        off += by;
-        return Math.abs(off) < 1e-6f ? "/" : off > 0f ? "/+" + fmt(off) : "/-" + fmt(-off);
     }
 
     /** @return {@code f} for display: integers without a point, else up to 4 decimals. */
     public static String fmt(float f) {
         if (Float.isNaN(f)) return "";
         if (f == Math.rint(f) && Math.abs(f) < 1e7f) return Long.toString((long) f);
-        // the float's own shortest decimal (6351.24f, not its double 6351.2402…), at most 4 places
-        String s = String.format(java.util.Locale.ROOT, "%.4f", Double.parseDouble(Float.toString(f)));
+        String s = String.format(java.util.Locale.ROOT, "%.4f", f);
         while (s.endsWith("0")) s = s.substring(0, s.length() - 1);
         if (s.endsWith(".")) s = s.substring(0, s.length() - 1);
         return s;
@@ -1084,17 +868,6 @@ public final class Im extends InputAdapter {
 
     /** Draws the open popup, modal and toast, and handles their input. */
     public void overlay() {
-        if (panel != null) {                                         // under the hint, toast, popups and modals
-            blocked = modal != null || popupId != null && popupRect.contains(mx, my);
-            panel.run();
-            blocked = true;
-        }
-        if (focusHint != null && focus != null) {                    // the focused number field's / hint
-            Rectangle r = focusHintRect;
-            float hw = g.width(focusHint, 11) + 16f, hx = Math.max(4f, Math.min(r.x, Gfx.W - hw - 4f));
-            g.box(hx, r.y + r.height + 2f, hw, 22f, 4f, Gfx.BAR, Gfx.SEL_LINE);
-            g.text(focusHint, hx + 8f, r.y + r.height + 13f, 11, Gfx.INK2);
-        }
         if (toast != null && toastT > 0f) {
             float a = Math.min(1f, toastT / 0.3f);
             float tw = g.width(toast, 14) + 40f;

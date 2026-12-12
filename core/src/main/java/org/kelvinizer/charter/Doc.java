@@ -1,436 +1,691 @@
 package org.kelvinizer.charter;
 
 import org.kelvinizer.elements.Chart;
-import org.kelvinizer.elements.Chart7;
-import org.kelvinizer.elements.ChartFormatV7;
-import org.kelvinizer.elements.Fn;
-import org.kelvinizer.elements.Fn3;
-import org.kelvinizer.elements.Group7;
+import org.kelvinizer.elements.Events;
 import org.kelvinizer.elements.JudgementLine;
-import org.kelvinizer.elements.Key7;
-import org.kelvinizer.elements.KeyKind;
-import org.kelvinizer.elements.Lane7;
-import org.kelvinizer.elements.LaneLayout;
+import org.kelvinizer.elements.Lane;
+import org.kelvinizer.elements.Line;
+import org.kelvinizer.elements.Note;
 import org.kelvinizer.elements.NoteDistortion;
 import org.kelvinizer.elements.NoteGlitch;
+import org.kelvinizer.elements.NoteOrbit;
 import org.kelvinizer.elements.NoteTrail;
-import org.kelvinizer.elements.Seg;
-import org.kelvinizer.elements.SongInfo;
-import org.kelvinizer.elements.Volume7;
+import org.kelvinizer.elements.NoteType;
+import org.kelvinizer.elements.Veil;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.TreeMap;
 
 /**
- * 正在编辑的谱面（谱面格式 v7「简单函数」）：歌曲信息（四个难度共用）加上这张谱的轨道、键、水幕水帘和镜头；撤销时整份复制。
- *
- * <p>The chart being edited, in chart format v7 (Kelvin 2026-11-09 18:44: every value a function made of simple
- * functions; lanes have only u v a S s F f, keys only h (and H, and the lanes they span), veils and curtains only V
- * and p, the camera only P). It holds the song values the four difficulties share (title, artist, illustrator, tempo
- * map, offset: {@code song.json}) and this chart's {@link Lane7 lanes}, {@link DKey keys}, {@link DVol veils and
- * curtains} and {@link #camera}, as the game's {@link Chart7} has them. Keys and volumes carry an editor uid so a
- * selection survives undo; lanes are known by their id. Undo keeps whole copies ({@link #copy}).
+ * 正在编辑的谱面（可以修改）：和游戏的谱面（1920 × 1200 坐标，判定线 1080 / 120）一一对应；自己的文字是完整的 v4，保存时换成 v5。
+ * The chart being edited (mutable). It mirrors the game's chart (positions in the 1920 × 1200 frame, lines at
+ * 1080 / 120) one to one; {@link #toJson} writes it as complete, explicit v4 text ({@link #TEXT_FORMAT}), which
+ * {@link Library#writeChart} turns into the v5 file (CHART_FORMAT §8). Reading goes through the game's own
+ * {@code ChartMapper} ({@link #fromChart}), so older files arrive converted.
  */
 public final class Doc {
-    /** Where a new key starts its fall: the game's default approach, 1080 from its face. */
-    public static final float SPAWN = 1080f;
-    /** How many beats a new key falls. */
-    public static final float APPROACH_BEATS = 2f;
-    /** The default fall speed, units per beat (540). */
-    public static final float APPROACH = SPAWN / APPROACH_BEATS;
-    /** A lane's default width and the distance between neighbouring default lanes (240 wide, 40 apart). */
-    public static final float LANE_W = 240f, LANE_STEP = 280f;
+    /** Default spawn distance of the approach template: the game's default approach (1080). */
+    public static final float SPAWN = Note.DEFAULT_SPAWN_DISTANCE;
+    /** Default approach speed (ref units per beat): {@link #SPAWN} over the game's 2 beats (540). */
+    public static final float APPROACH = SPAWN / Note.DEFAULT_APPROACH_BEATS;
 
-    public String title = "", artist = "", illustrator = "", level = "";
-    public String charter = "", constant = "1";
-    /** 迭代次数: one more each time the file is backed up before a save (editor block {@code "iterations"}). */
+    public String title = "", artist = "", illustrator = "", charter = "", level = "";
+    public String constant = "1";
+    /**
+     * 迭代次数 (editor-only {@code "iterations"}, Kelvin 2026-10-16): how many backed-up versions the chart
+     * has been through. {@link Session#save} adds one whenever it backs the old file up; the game never reads it.
+     */
     public int iterations;
     /** Tempo segments, sorted by beat; never empty. The first one also covers earlier beats. */
-    public final ArrayList<Tempo> bpms = new ArrayList<>();
+    public final ArrayList<Seg> bpms = new ArrayList<>();
     public float offsetMs;
-    /** The lanes, in the file's order (left to right as the editor adds them). */
-    public final ArrayList<Lane7> lanes = new ArrayList<>();
-    /** The keys, sorted by judge beat ({@link #sortKeys}). */
-    public final ArrayList<DKey> keys = new ArrayList<>();
-    /** The veils (漩涡) and curtains (水帘), in the file's order. */
-    public final ArrayList<DVol> vols = new ArrayList<>();
-    /** 组 (chart version 2.1, Kelvin 2026-11-11 17:32): lanes ({@link Lane7#g}) and groups moved as one piece. */
-    public final ArrayList<Group7> groups = new ArrayList<>();
-    /** The camera position P (it always looks at the origin). */
-    public final Fn3 camera = new Fn3(0f, 0f, -Chart7.CAMERA_DIST);
-    /** The camera's vertical field of view, degrees (default 11, used clamped to 1…150). */
-    public final Fn fov = new Fn(11f);
     /**
-     * 隐形全屏判定 (chart version 2.5, Kelvin 2026-11-22 22:29「这个参数只有在编辑器里能看到，游戏内没有提示」): beat ranges
-     * {ti, tf}, [ti, tf), in which keys take a press anywhere on the screen ({@link Chart7#hiddenFullScreen}).
+     * 流速 BPM (editor-only {@code flowBpmList}, Kelvin 2026-10-15): from {@code beat} on, falls under
+     * {@link #flowFall} count their beats at this BPM, so a fast song need not fall fast. Sorted by
+     * beat; empty = the tempo itself. The falls are still written as plain beats for the game.
      */
-    public final ArrayList<float[]> hidden = new ArrayList<>();
-    /** 轨道名字 (editor-only, Kelvin 2026-11-07): lanes not called by their id, by id. */
-    public final TreeMap<Integer, String> names = new TreeMap<>();
-    /** The editor block's other keys, kept as read. */
-    public final LinkedHashMap<String, Object> extra = new LinkedHashMap<>();
+    public final ArrayList<Seg> flows = new ArrayList<>();
+    /** 统一流速 (editor-only {@code "fallBy": "flow"}): falls are timed by {@link #flows}; false = 统一拍数. */
+    public boolean flowFall;
+    /** Lanes sorted by id (non-zero, unique). */
+    public final ArrayList<DLane> lanes = new ArrayList<>();
+    /**
+     * Finite lanes: exactly {@link #laneSet} of this many, sharing 1920 × the global scale around the
+     * axis. 0 = unlimited (fixed widths tiled out from the axis, the screen only shows some). Key
+     * {@code laneCount}, read by the game as {@code Chart.laneLimit()} (CHART_FORMAT §3.1).
+     */
+    public int laneCount;
+    public float upper = JudgementLine.DEFAULT_UPPER, lower = JudgementLine.DEFAULT_LOWER;
+    public final ArrayList<Ev> upperEv = new ArrayList<>(), lowerEv = new ArrayList<>();
+    /**
+     * Camera frame (LineEvents {@code cameraFrame} / {@code cameraFrameEvents}): how far right of the
+     * screen centre (x 960) the axis between lanes −1 and +1 sits, in reference units; every lane
+     * moves with it. Replaces the old left / right bounds.
+     */
+    public float cameraFrame;
+    public final ArrayList<Ev> cameraFrameEv = new ArrayList<>();
+    /** Global lane scale (LineEvents {@code laneScale} / {@code laneScaleEvents}): every lane width × this. */
+    public float laneScale = 1f;
+    public final ArrayList<Ev> laneScaleEv = new ArrayList<>();
+    /** Both judgement lines' opacity (LineEvents {@code opacityEvents}, Kelvin 2026-12-03): 1 outside its events. */
+    public final ArrayList<Ev> lineOpacityEv = new ArrayList<>();
+    public final ArrayList<DNote> notes = new ArrayList<>();
+    /** Veils in file order (§6.10). */
+    public final ArrayList<DVeil> veils = new ArrayList<>();
+    /** Curtains (水帘, CHART_FORMAT §6.1) in file order: veils that only blur what is under them. */
+    public final ArrayList<DVeil> curtains = new ArrayList<>();
 
     private static int nextUid = 1;
 
     // ================================================================== parts
 
+    /** One eased event: {@code startTime/endTime/initial/final/exponent} (CHART_FORMAT §4). */
+    public static final class Ev {
+        public float start, end, from, to, exp = 1f;
+        /**
+         * Note events only: relative to the note's judgement (editor-only key {@code "rel"}; beats
+         * stay absolute in the file). It follows the judgement when that moves and is shown as
+         * offsets; an absolute one stays where it is. Without the key an event is absolute, except
+         * the default fall ({@link DNote#defaultFall}), as {@link #readRelFlags} reads it.
+         */
+        public boolean rel;
+        /**
+         * Movement only: a fall of this many flow beats ending at the judgement (editor-only key
+         * {@code "flow"}); {@link Doc#reflow} keeps its start on the tempo and flow BPM. NaN = none.
+         */
+        public float flow = Float.NaN;
+
+        public Ev(float start, float end, float from, float to, float exp) {
+            this.start = start;
+            this.end = end;
+            this.from = from;
+            this.to = to;
+            this.exp = exp;
+        }
+
+        public Ev copy() {
+            Ev e = new Ev(start, end, from, to, exp);
+            e.rel = rel;
+            e.flow = flow;
+            return e;
+        }
+
+        /** @return the eased value at {@code t} (same formula as the game's {@code Events}). */
+        public float valueAt(float t) {
+            if (end <= start) return to;
+            float p = Math.max(0f, Math.min(1f, (t - start) / (end - start)));
+            return from + (to - from) * (float) Math.pow(p, exp);
+        }
+    }
+
     /** A tempo segment: from {@code beat} on, {@code bpm} beats per minute. */
-    public static final class Tempo {
+    public static final class Seg {
         public float beat, bpm;
 
-        public Tempo(float beat, float bpm) {
+        public Seg(float beat, float bpm) {
             this.beat = beat;
             this.bpm = bpm;
         }
     }
 
-    /** A key and its editor uid (kept by undo copies, so selections survive). */
-    public static final class DKey {
+    /** A lane: id, width weight, decoration opacity and their events (§3). */
+    public static final class DLane {
+        public int id;
+        public float width = Lane.DEFAULT_WIDTH, opacity = Lane.DEFAULT_OPACITY;
+        public final ArrayList<Ev> widthEv = new ArrayList<>(), opacityEv = new ArrayList<>();
+        /**
+         * The insertion (§3.6, Kelvin 2026-10-15): start and end beat, initial width and exponent; its
+         * final width is {@link #width}. Null for a lane that is always there.
+         */
+        public Ev insert;
+        /**
+         * The deletion (§3.7, Kelvin 2026-10-17): from {@code start} the lane shrinks from {@code from} to
+         * {@code to} by {@code end}, then is 0 wide. Null for a lane that stays.
+         */
+        public Ev delete;
+
+        public DLane(int id) {
+            this.id = id;
+        }
+
+        public DLane copy() {
+            DLane l = new DLane(id);
+            l.width = width;
+            l.opacity = opacity;
+            copyAll(widthEv, l.widthEv);
+            copyAll(opacityEv, l.opacityEv);
+            l.insert = insert != null ? insert.copy() : null;
+            l.delete = delete != null ? delete.copy() : null;
+            return l;
+        }
+    }
+
+    /** Drag afterimages of a note (§6.8). {@code from}/{@code to} are NaN when unbounded. */
+    public static final class DTrail {
+        public float length = NoteTrail.SUGGESTED_LENGTH, density = NoteTrail.SUGGESTED_DENSITY;
+        public float alpha = NoteTrail.DEFAULT_ALPHA, fade = NoteTrail.DEFAULT_FADE;
+        public boolean level;
+        public float from = Float.NaN, to = Float.NaN;
+
+        public DTrail copy() {
+            DTrail t = new DTrail();
+            t.length = length;
+            t.density = density;
+            t.alpha = alpha;
+            t.fade = fade;
+            t.level = level;
+            t.from = from;
+            t.to = to;
+            return t;
+        }
+    }
+
+    /**
+     * A glitch segment of a note (§6.9, visual only). {@code from}/{@code to} are NaN when unbounded;
+     * {@code intensityEnd} is NaN when the intensity does not ramp.
+     */
+    public static final class DGlitch {
+        public float from = Float.NaN, to = Float.NaN;
+        public float intensity = NoteGlitch.DEFAULT_INTENSITY, intensityEnd = Float.NaN, exponent = 1f;
+        public float rate = NoteGlitch.DEFAULT_RATE, split = NoteGlitch.DEFAULT_SPLIT, slice = NoteGlitch.DEFAULT_SLICE;
+        public float flicker = NoteGlitch.DEFAULT_FLICKER;
+
+        public DGlitch copy() {
+            DGlitch x = new DGlitch();
+            x.from = from;
+            x.to = to;
+            x.intensity = intensity;
+            x.intensityEnd = intensityEnd;
+            x.exponent = exponent;
+            x.rate = rate;
+            x.split = split;
+            x.slice = slice;
+            x.flicker = flicker;
+            return x;
+        }
+    }
+
+    /**
+     * A distortion segment of a note or a veil (§6.11, visual only). {@code from}/{@code to} are NaN when
+     * unbounded; {@code intensityEnd} is NaN when the intensity does not ramp.
+     */
+    public static final class DDist {
+        public float from = Float.NaN, to = Float.NaN;
+        public float intensity = NoteDistortion.DEFAULT_INTENSITY, intensityEnd = Float.NaN, exponent = 1f;
+
+        public DDist copy() {
+            DDist x = new DDist();
+            x.from = from;
+            x.to = to;
+            x.intensity = intensity;
+            x.intensityEnd = intensityEnd;
+            x.exponent = exponent;
+            return x;
+        }
+    }
+
+    /**
+     * A veil (§6.10, Kelvin 2026-10-23): a circle or a polygon anywhere on the field; a finger pressed inside it
+     * while it shows judges nothing until it lifts. {@code start}/{@code end} are NaN when unbounded; {@code points}
+     * holds x0, y0, x1, y1, … measured from the centre (y up). {@code uid} stays the same across copies.
+     */
+    public static final class DVeil {
         public final int uid;
-        public final Key7 k;
+        public boolean polygon;
+        public float radius = Veil.DEFAULT_RADIUS;
+        public float[] points = new float[0];
+        /** Centre (the format's defaults are the middle of the 1920 × 1200 frame), angle and opacity. */
+        public float x = 960f, y = 600f, rotation, opacity = 1f;
+        public float start = Float.NaN, end = Float.NaN;
+        public final ArrayList<Ev> xEv = new ArrayList<>(), yEv = new ArrayList<>();
+        public final ArrayList<Ev> rotEv = new ArrayList<>(), opacityEv = new ArrayList<>();
+        public final ArrayList<DGlitch> glitches = new ArrayList<>();
+        public final ArrayList<DDist> distortions = new ArrayList<>();
+        /** A curtain's blur (reference units) and its events; unused on a veil. */
+        public float blur = Veil.DEFAULT_BLUR;
+        public final ArrayList<Ev> blurEv = new ArrayList<>();
 
-        /** A new key (a new uid). */
-        public DKey(Key7 k) {
-            this(nextUid++, k);
+        public DVeil() {
+            this(nextUid++);
         }
 
-        private DKey(int uid, Key7 k) {
+        private DVeil(int uid) {
             this.uid = uid;
-            this.k = k;
         }
 
-        /** @return a copy with the same uid (undo) */
-        public DKey copy() {
-            return new DKey(uid, copyKey(k));
+        public int pointCount() {
+            return points.length / 2;
         }
 
-        /** @return a copy that is a new key (paste) */
-        public DKey dup() {
-            return new DKey(copyKey(k));
+        /** Moves the centre by (dx, dy) together with its x / y events. */
+        public void shift(float dx, float dy) {
+            x += dx;
+            y += dy;
+            for (Ev e : xEv) {
+                e.from += dx;
+                e.to += dx;
+            }
+            for (Ev e : yEv) {
+                e.from += dy;
+                e.to += dy;
+            }
         }
 
-        /** @return the judge beat: where h's last segment ends (NaN without one) */
-        public float judge() {
-            return k.judgeBeat();
+        /** @param sameUid keep the uid (undo snapshots) or take a new one (duplicate) */
+        public DVeil copy(boolean sameUid) {
+            DVeil v = sameUid ? new DVeil(uid) : new DVeil();
+            v.polygon = polygon;
+            v.radius = radius;
+            v.points = points.clone();
+            v.x = x;
+            v.y = y;
+            v.rotation = rotation;
+            v.opacity = opacity;
+            v.start = start;
+            v.end = end;
+            copyAll(xEv, v.xEv);
+            copyAll(yEv, v.yEv);
+            copyAll(rotEv, v.rotEv);
+            copyAll(opacityEv, v.opacityEv);
+            for (DGlitch g : glitches) v.glitches.add(g.copy());
+            for (DDist d : distortions) v.distortions.add(d.copy());
+            v.blur = blur;
+            copyAll(blurEv, v.blurEv);
+            return v;
+        }
+    }
+
+    /** A note. {@code uid} stays the same across copies, so selections survive undo. */
+    public static final class DNote {
+        public final int uid;
+        public NoteType type;
+        public Line line;
+        public int lane;
+        /**
+         * A 水滴, 水流 or DRAG between two lanes (the 2D route: DRAGs since game 8.2, every key since 8.23, Kelvin
+         * 2026-12-03 「判定线也允许放置无轨按键」): how far it is from {@link #lane} toward the next lane, 0 (in its
+         * lane) to 1; the file writes the decimal between the two lane ids ({@link Doc#lanePos}).
+         */
+        public float frac;
+        /**
+         * 绑定按键 (the 2D route, Kelvin 2026-11-28): a tap, hold or DRAG bound to a 浪花 / 潮汐 carries that note's
+         * uid here (0 = in a lane as usual). It then belongs to no lane: it lands at {@link #seaX} (reference units
+         * right of the screen's centre line) on the height the tide is at then.
+         */
+        public int bound;
+        public float seaX;
+        public float judgement, duration, height;
+        /** Appearance beat as read from the file; NaN for new notes (written as the earliest event). */
+        public float appearance = Float.NaN;
+        /** The tail {@link Doc#setAutoTail} last set under 统一流速; while the tail keeps it, it follows the flow speed. */
+        public float autoH = Float.NaN;
+        public final ArrayList<Ev> move = new ArrayList<>(), rot = new ArrayList<>();
+        public final ArrayList<Ev> alpha = new ArrayList<>(), heightEv = new ArrayList<>();
+        /** 横移 events (Kelvin 2026-10-28): the offset by beat; outside every event {@link #offsetX} applies. */
+        public final ArrayList<Ev> offEv = new ArrayList<>();
+        /**
+         * 公转 (§3, Kelvin 2026-10-29): lane notes turn about the absolute point ({@link #orbitX}, {@link #orbitY}) of
+         * the 1920 × 1200 reference frame (y up) instead of their pivot; its moves hold their end value.
+         */
+        public boolean orbit;
+        public float orbitX = 960f, orbitY = 600f;
+        public final ArrayList<Ev> orbXEv = new ArrayList<>(), orbYEv = new ArrayList<>();
+        /**
+         * 公转半径 / 公转角度 (§3, Kelvin 2026-10-29 20:55, 21:13): with either the key's head goes round the centre at the
+         * radius (reference units, negative reaches the other way) in the direction of the angle (degrees, 0 right,
+         * counter-clockwise) while the orbit's events last; NaN = not written. Their events hold their end value.
+         */
+        public float orbitRadius = Float.NaN, orbitAngle = Float.NaN;
+        public final ArrayList<Ev> orbRadEv = new ArrayList<>(), orbAngEv = new ArrayList<>();
+        /** 物件坐标冲突 (Kelvin 2026-10-29 20:55): which wins, {@link NoteOrbit#CONFLICT_UNSET} until Kelvin picks. */
+        public int orbitConflict = NoteOrbit.CONFLICT_UNSET;
+        /** 公转半径等比 (game 7.168 "orbitRigid"): the radius scales by min(kx, ky) both ways, so the circle stays round. */
+        public boolean orbitRigid;
+        /**
+         * 假键 (game 7.167 / 7.169 "fake"; on 浪花水雷 too since 2026-12-02): drawn until its beat, never judged,
+         * counted or heard.
+         */
+        public boolean fake;
+        /**
+         * 浪花长度 (game 8.16, Kelvin 2026-12-02: 「4个轨道长的红色浪花判定线」): a 浪花 / 潮汐 or their mines drawn as a bar
+         * {@link #spanW} reference units long about {@link #spanX} (right of the lanes' axis); 0 = across the window.
+         */
+        public float spanX, spanW;
+
+        /**
+         * @return true when the fake flag applies to this type (水滴, 水流, Drag, 水雷, 浪花 / 潮汐 and their mines; Drag since
+         *         2026-12-04: the game already draws a fake drag, and the editor used to save it as a real one)
+         */
+        public boolean canFake() {
+            return type == NoteType.TAP || type == NoteType.HOLD || type == NoteType.DRAG || type == NoteType.MINE
+                || type == NoteType.UNIVERSAL || type == NoteType.TIDE_MINE;
         }
 
-        /** @return the beat it is over: a stream's or tide's end, else its judge beat */
+        /** @return true for a 浪花 / 潮汐 or their mines, which can have a length ({@link #spanW}). */
+        public boolean canSpan() {
+            return type == NoteType.UNIVERSAL || type == NoteType.TIDE_MINE;
+        }
+
+        /** @return true when 横移 applies: a lane note, or a 浪花 with a length (game 8.16, slides its bar). */
+        public boolean slides() {
+            return inLane() || canSpan() && spanW > 0f;
+        }
+
+        /** @return true for an orbit with a radius or an angle ({@link NoteOrbit#polar()}). */
+        public boolean polar() {
+            return orbit && (!Float.isNaN(orbitRadius) || !orbRadEv.isEmpty() || !Float.isNaN(orbitAngle)
+                || !orbAngEv.isEmpty());
+        }
+        /**
+         * Trail segments in file order (one = the old single trail), glitch and distortion segments
+         * (§6.8, §6.9, §6.11).
+         */
+        public final ArrayList<DTrail> trails = new ArrayList<>();
+        public final ArrayList<DGlitch> glitches = new ArrayList<>();
+        public final ArrayList<DDist> distortions = new ArrayList<>();
+        /** Rotation pivot (§6.1.1, Kelvin 2026-10-16): from the note's origin in its own frame; (0, 0) = the origin. */
+        public float pivotX, pivotY;
+        /** TIDE / TIDE STREAM wave speed (§3, Kelvin 2026-10-28): waves per beat, positive to the right, 0 = still. */
+        public float waveSpeed;
+        /** Lane-note body offset (§3, Kelvin 2026-10-28): reference units to the screen's right on both lines. */
+        public float offsetX;
+
+        public DNote(NoteType type, Line line, int lane, float judgement) {
+            this(nextUid++, type, line, lane, judgement);
+        }
+
+        private DNote(int uid, NoteType type, Line line, int lane, float judgement) {
+            this.uid = uid;
+            this.type = type;
+            this.line = line;
+            this.lane = lane;
+            this.judgement = judgement;
+        }
+
+        /** @return true for STREAM, TIDE STREAM and LANE MINE (notes with a tail). */
+        public boolean sustained() {
+            // a 水滴 and a Drag have no length
+            return type == NoteType.HOLD || (type != NoteType.TAP && type != NoteType.DRAG && duration > 0f);
+        }
+
         public float end() {
-            return k.endBeat();
+            return sustained() ? judgement + duration : judgement;
         }
 
-        /** @return whether it sits in lane {@code id} or spans it */
-        public boolean on(int id) {
-            if (!k.kind.spans()) return k.lane == id;
-            for (int l : k.lanes) if (l == id) return true;
-            return false;
+        public boolean inLane() {
+            return type.inLane() && bound == 0;
         }
 
-        /** @return the lane it is drawn on in the timeline and picked by: its lane, a span's first */
-        public int lane() {
-            return k.kind.spans() && k.lanes.length > 0 ? k.lanes[0] : k.lane;
+        /** @return the Chinese display name (水滴, 水流, 水雷, 轨道水雷, 浪花, 潮汐, 浪花水雷, 潮汐水雷). */
+        public String nameZh() {
+            return type.displayZh(duration > 0f);
+        }
+
+        /** @return true when no movement event is written and the note never approaches (§9 exception). */
+        public boolean noApproach() {
+            return move.isEmpty() && !Float.isNaN(appearance) && appearance >= judgement;
+        }
+
+        /** @param sameUid keep the uid (undo snapshots) or take a new one (paste, duplicate) */
+        public DNote copy(boolean sameUid) {
+            DNote n = sameUid ? new DNote(uid, type, line, lane, judgement) : new DNote(type, line, lane, judgement);
+            n.duration = duration;
+            n.height = height;
+            n.appearance = appearance;
+            n.autoH = autoH;
+            copyAll(move, n.move);
+            copyAll(rot, n.rot);
+            copyAll(offEv, n.offEv);
+            n.orbit = orbit;
+            n.orbitX = orbitX;
+            n.orbitY = orbitY;
+            copyAll(orbXEv, n.orbXEv);
+            copyAll(orbYEv, n.orbYEv);
+            n.orbitRadius = orbitRadius;
+            n.orbitAngle = orbitAngle;
+            copyAll(orbRadEv, n.orbRadEv);
+            copyAll(orbAngEv, n.orbAngEv);
+            n.orbitConflict = orbitConflict;
+            n.orbitRigid = orbitRigid;
+            n.fake = fake;
+            n.frac = frac;
+            n.bound = bound;
+            n.seaX = seaX;
+            n.spanX = spanX;
+            n.spanW = spanW;
+            copyAll(alpha, n.alpha);
+            copyAll(heightEv, n.heightEv);
+            for (DTrail t : trails) n.trails.add(t.copy());
+            for (DGlitch x : glitches) n.glitches.add(x.copy());
+            for (DDist x : distortions) n.distortions.add(x.copy());
+            n.pivotX = pivotX;
+            n.pivotY = pivotY;
+            n.waveSpeed = waveSpeed;
+            n.offsetX = offsetX;
+            return n;
+        }
+
+        /**
+         * Moves the judgement by {@code db}: relative events, the appearance and the trail and glitch windows
+         * follow, absolute events stay.
+         */
+        public void retime(float db) {
+            judgement += db;
+            if (!Float.isNaN(appearance)) appearance += db;
+            shiftRel(move, db);
+            shiftRel(rot, db);
+            shiftRel(offEv, db);
+            shiftRel(orbXEv, db);
+            shiftRel(orbYEv, db);
+            shiftRel(orbRadEv, db);
+            shiftRel(orbAngEv, db);
+            shiftRel(alpha, db);
+            shiftRel(heightEv, db);
+            moveWindows(db);
+        }
+
+        /** Keeps the glitch segments in the game's order (by start, unbounded first; stable). */
+        public void sortGlitches() {
+            glitches.sort((p, q) -> Float.compare(Float.isNaN(p.from) ? Float.NEGATIVE_INFINITY : p.from,
+                Float.isNaN(q.from) ? Float.NEGATIVE_INFINITY : q.from));
+        }
+
+        /** Trail, glitch and distortion segment windows move with the note. */
+        private void moveWindows(float db) {
+            for (DTrail t : trails) {
+                if (!Float.isNaN(t.from)) t.from += db;
+                if (!Float.isNaN(t.to)) t.to += db;
+            }
+            for (DGlitch x : glitches) {
+                if (!Float.isNaN(x.from)) x.from += db;
+                if (!Float.isNaN(x.to)) x.to += db;
+            }
+            for (DDist x : distortions) {
+                if (!Float.isNaN(x.from)) x.from += db;
+                if (!Float.isNaN(x.to)) x.to += db;
+            }
+        }
+
+        private static void shiftRel(List<Ev> list, float db) {
+            for (Ev e : list) {
+                if (!e.rel) continue;
+                e.start += db;
+                e.end += db;
+            }
+        }
+
+        /** Moves the note by {@code db} beats together with all its events, absolute ones too (「整体平移」). */
+        public void shift(float db) {
+            judgement += db;
+            if (!Float.isNaN(appearance)) appearance += db;
+            shiftAll(move, db);
+            shiftAll(rot, db);
+            shiftAll(offEv, db);
+            shiftAll(orbXEv, db);
+            shiftAll(orbYEv, db);
+            shiftAll(orbRadEv, db);
+            shiftAll(orbAngEv, db);
+            shiftAll(alpha, db);
+            shiftAll(heightEv, db);
+            moveWindows(db);
+        }
+
+        /** Replaces the movement with the approach template: {@code beats} beats from {@code dist} to the line. */
+        public void approach(float beats, float dist, float exp) {
+            move.clear();
+            Ev e = new Ev(judgement - beats, judgement, dist, 0f, exp);
+            e.rel = true;
+            move.add(e);
+            appearance = Float.NaN;
+        }
+
+        /**
+         * @return true when {@code e} is this note's default fall: {@link #SPAWN} → 0 over the
+         *         {@link Note#DEFAULT_APPROACH_BEATS} beats before the judgement, exponent 1 (what new
+         *         notes, 正常下落 and the game's v1 loader fill in)
+         */
+        public boolean defaultFall(Ev e) {
+            return Math.abs(e.end - judgement) < 1e-4f
+                && Math.abs(e.start - (judgement - Note.DEFAULT_APPROACH_BEATS)) < 1e-4f && e.from == SPAWN
+                && e.to == 0f && e.exp == 1f;
+        }
+
+        /** @return true when the authored movement reaches the judgement; otherwise the note is judged off screen. */
+        public boolean coversJudgement() {
+            float probe = judgement - Note.APPROACH_PROBE_BEATS;
+            Ev best = null;
+            for (Ev e : move) if (e.start <= probe && (best == null || e.start >= best.start)) best = e;
+            return best != null && probe <= best.end;
         }
     }
 
-    /** A veil (漩涡) or curtain (水帘) and its editor uid. */
-    public static final class DVol {
-        public final int uid;
-        public final Volume7 v;
+    // ================================================================== editing helpers
 
-        public DVol(Volume7 v) {
-            this(nextUid++, v);
-        }
-
-        private DVol(int uid, Volume7 v) {
-            this.uid = uid;
-            this.v = v;
-        }
-
-        public DVol copy() {
-            return new DVol(uid, copyVol(v));
-        }
-
-        public DVol dup() {
-            return new DVol(copyVol(v));
-        }
-    }
-
-    // ================================================================== copies
-
-    /** @return a deep copy for undo: the same uids */
     public Doc copy() {
         Doc d = new Doc();
         d.title = title;
         d.artist = artist;
         d.illustrator = illustrator;
-        d.level = level;
         d.charter = charter;
+        d.level = level;
         d.constant = constant;
         d.iterations = iterations;
-        for (Tempo t : bpms) d.bpms.add(new Tempo(t.beat, t.bpm));
+        for (Seg s : bpms) d.bpms.add(new Seg(s.beat, s.bpm));
+        for (Seg s : flows) d.flows.add(new Seg(s.beat, s.bpm));
+        d.flowFall = flowFall;
         d.offsetMs = offsetMs;
-        for (Lane7 l : lanes) d.lanes.add(copyLane(l));
-        for (DKey k : keys) d.keys.add(k.copy());
-        for (DVol v : vols) d.vols.add(v.copy());
-        for (Group7 g : groups) d.groups.add(g.copy());
-        copyFn3(camera, d.camera);
-        copyFn(fov, d.fov);
-        for (float[] r : hidden) d.hidden.add(r.clone());
-        d.names.putAll(names);
-        d.extra.putAll(extra);
+        d.laneCount = laneCount;
+        for (DLane l : lanes) d.lanes.add(l.copy());
+        d.upper = upper;
+        d.lower = lower;
+        d.cameraFrame = cameraFrame;
+        copyAll(cameraFrameEv, d.cameraFrameEv);
+        d.laneScale = laneScale;
+        copyAll(laneScaleEv, d.laneScaleEv);
+        copyAll(lineOpacityEv, d.lineOpacityEv);
+        copyAll(upperEv, d.upperEv);
+        copyAll(lowerEv, d.lowerEv);
+        for (DNote n : notes) d.notes.add(n.copy(true));
+        for (DVeil v : veils) d.veils.add(v.copy(true));
+        for (DVeil v : curtains) d.curtains.add(v.copy(true));
         return d;
     }
 
-    /** @return whether beat {@code b} is in a range of {@link #hidden} */
-    public boolean hiddenAt(float b) {
-        for (float[] r : hidden) if (b >= r[0] && b < r[1]) return true;
-        return false;
-    }
-
-    /** Copies {@code src}'s constant and segments into {@code dst} (whose default stays). */
-    public static void copyFn(Fn src, Fn dst) {
-        dst.constant = src.constant;
-        dst.segs.clear();
-        for (Seg s : src.segs) dst.segs.add(new Seg(s.ti, s.tf, s.xi, s.xf, s.e));
-    }
-
-    public static void copyFn3(Fn3 src, Fn3 dst) {
-        copyFn(src.x, dst.x);
-        copyFn(src.y, dst.y);
-        copyFn(src.z, dst.z);
-    }
-
-    public static Lane7 copyLane(Lane7 l) {
-        Lane7 c = new Lane7(l.id, 0f);
-        c.g = l.g;
-        copyFn3(l.u, c.u);
-        copyFn3(l.n, c.n);
-        copyFn3(l.R, c.R);
-        copyFn3(l.v, c.v);
-        copyFn(l.w, c.w);
-        copyFn(l.h, c.h);
-        copyFn(l.S, c.S);
-        copyFn(l.s, c.s);
-        copyFn(l.F, c.F);
-        copyFn(l.f, c.f);
-        copyFn(l.o, c.o);
-        copyFn(l.m, c.m);
-        copyFn(l.l, c.l);
-        c.trails = listCopy(l.trails);              // 残影 · 故障 · 扭曲 of the lane itself (Kelvin 2026-11-23)
-        c.glitches = listCopy(l.glitches);
-        c.distortions = listCopy(l.distortions);
-        return c;
-    }
-
-    public static Key7 copyKey(Key7 k) {
-        Key7 c = new Key7();
-        c.kind = k.kind;
-        c.lane = k.lane;
-        c.lanes = k.lanes.clone();
-        c.sky = k.sky;
-        c.fake = k.fake;
-        copyFn(k.h, c.h);
-        copyFn(k.H, c.H);
-        copyFn(k.o, c.o);
-        copyFn(k.t, c.t);                           // 厚度 (chart version 2.3)
-        c.trails = listCopy(k.trails);              // 残影 · 故障 · 扭曲 (game 7.228): their segments are fixed values
-        c.glitches = listCopy(k.glitches);
-        c.distortions = listCopy(k.distortions);
-        return c;
-    }
-
-    public static Volume7 copyVol(Volume7 v) {
-        Volume7 c = new Volume7();
-        c.curtain = v.curtain;
-        c.ellipsoid = v.ellipsoid;
-        copyFn3(v.V, c.V);
-        copyFn3(v.p, c.p);
-        copyFn3(v.o, c.o);
-        copyFn(v.b, c.b);
-        c.glitches = listCopy(v.glitches);
-        c.distortions = listCopy(v.distortions);
-        return c;
-    }
-
-    /** @return a list of its own holding {@code l}'s items (none for null) */
-    static <T> List<T> listCopy(List<T> l) {
-        return l != null ? new ArrayList<>(l) : new ArrayList<>();
-    }
-
-    /**
-     * @return every function of lane {@code l}: u x y z, v x y z, w, h, S, s, F, f, opacity o, n x y z, 水雷 m, 轨道本身 l,
-     *         角度 R x y z (chart 2.2)
-     */
-    public static Fn[] fns(Lane7 l) {
-        return new Fn[] {l.u.x, l.u.y, l.u.z, l.v.x, l.v.y, l.v.z, l.w, l.h, l.S, l.s, l.F, l.f, l.o,
-            l.n.x, l.n.y, l.n.z, l.m, l.l, l.R.x, l.R.y, l.R.z};
-    }
-
-    // ================================================================== functions
-
-    /** Moves every segment of {@code f} by {@code by} beats. */
-    public static void shift(Fn f, float by) {
-        for (Seg s : f.segs) {
-            s.ti += by;
-            s.tf += by;
-        }
-    }
-
-    /** Adds {@code by} to every value of {@code f}: its constant and both ends of each segment. */
-    public static void offset(Fn f, float by) {
-        f.constant += by;
-        for (Seg s : f.segs) {
-            s.xi += by;
-            s.xf += by;
-        }
-    }
-
-    private static final float EPS = 1e-4f;
-
-    /**
-     * Makes {@code f} reach {@code v} at beat {@code t} (a keyframe): without segments its constant; at a point (a
-     * segment starting or ending at t) that point's value; inside a segment a split there; after a segment a new one
-     * from where it ends (its value) to t; before every segment a new one from t to the first point.
-     */
-    public static void setAt(Fn f, float t, float v) {
-        if (f.segs.isEmpty()) {
-            f.constant = v;
-            return;
-        }
-        boolean hit = false;
-        for (Seg s : f.segs) {
-            if (s.tf > s.ti) {
-                if (Math.abs(s.ti - t) < EPS) {
-                    s.xi = v;
-                    hit = true;
-                }
-                if (Math.abs(s.tf - t) < EPS) {
-                    s.xf = v;
-                    hit = true;
-                }
-            } else if (Math.abs(s.ti - t) < EPS) {                    // a jump: its value from t on
-                s.xf = v;
-                hit = true;
-            }
-        }
-        if (hit) return;
-        int k = -1;                                                   // the segment in force at t
-        for (int i = 0; i < f.segs.size(); i++) if (f.segs.get(i).ti <= t) k = i;
-        if (k < 0) {
-            Seg first = f.segs.get(0);
-            f.segs.add(0, new Seg(t, first.ti, v, first.xi, 1f));
-        } else {
-            Seg s = f.segs.get(k);
-            if (s.tf > t) {                                           // inside it: split there
-                f.segs.add(k + 1, new Seg(t, s.tf, v, s.xf, s.e));
-                s.tf = t;
-                s.xf = v;
-            } else {
-                f.segs.add(k + 1, new Seg(Math.max(s.ti, s.tf), t, s.xf, v, 1f));
-            }
-        }
-        f.sort();
-    }
-
-    /**
-     * Makes {@code f} {@code v} from beat a to beat b: a jump there at a and one back at b to what it was at b; the
-     * segments that started in between go (「+ 从播放头变红 1 拍」 on a lane's 水雷, Kelvin 2026-11-10 23:01).
-     */
-    public static void span(Fn f, float a, float b, float v) {
-        float before = f.at(a - 1e-3f), after = f.at(b);
-        f.segs.removeIf(s -> s.ti >= a - EPS && s.ti < b - EPS);
-        f.segs.add(new Seg(a, a, before, v, 1f));
-        f.segs.add(new Seg(b, b, v, after, 1f));
-        f.sort();
-    }
-
-    /** Puts a point at beat {@code t} with the value {@code f} has there (nothing changes on screen). */
-    public static void keyAt(Fn f, float t) {
-        if (f.segs.isEmpty()) f.segs.add(new Seg(t, t, f.constant, f.constant, 1f));
-        else setAt(f, t, f.at(t));
-    }
-
-    /** @return the number of segments of a group of functions */
-    public static int segCount(Fn... fns) {
-        int n = 0;
-        for (Fn f : fns) n += f.segs.size();
-        return n;
-    }
-
-    /** @return the last beat a segment of {@code f} reaches (−∞ with none) */
-    public static float lastTf(Fn f) {
-        float b = Float.NEGATIVE_INFINITY;
-        for (Seg s : f.segs) b = Math.max(b, Math.max(s.ti, s.tf));
-        return b;
-    }
-
-    // ================================================================== lookup
-
-    public DKey byUid(int uid) {
-        for (DKey k : keys) if (k.uid == uid) return k;
+    public DNote byUid(int uid) {
+        for (DNote n : notes) if (n.uid == uid) return n;
         return null;
     }
 
-    public DVol volByUid(int uid) {
-        for (DVol v : vols) if (v.uid == uid) return v;
+    public DVeil veilByUid(int uid) {
+        for (DVeil v : veils) if (v.uid == uid) return v;
+        for (DVeil v : curtains) if (v.uid == uid) return v;
         return null;
     }
 
-    public Lane7 lane(int id) {
-        for (Lane7 l : lanes) if (l.id == id) return l;
+    public DLane lane(int id) {
+        for (DLane l : lanes) if (l.id == id) return l;
         return null;
     }
 
-    /** @return lane {@code id}'s place in {@link #lanes}, −1 when there is none */
+    /** @return the lane ids of {@code n} finite lanes: −⌊n/2⌋..−1, 1..⌈n/2⌉. */
+    public static int[] laneSet(int n) {
+        int left = n / 2, right = n - left;
+        int[] ids = new int[n];
+        for (int i = 0; i < left; i++) ids[i] = i - left;
+        for (int i = 0; i < right; i++) ids[left + i] = i + 1;
+        return ids;
+    }
+
+    /** Adds lane {@code id} (default width and opacity) if it is missing. */
+    public void ensureLane(int id) {
+        if (id == 0 || lane(id) != null) return;
+        lanes.add(new DLane(id));
+        sortLanes();
+    }
+
+    /**
+     * @return whether lanes {@code a} &lt; {@code b} are next to each other (unlimited lanes: every id but 0 is a
+     * lane).
+     */
+    public boolean adjacent(int a, int b) {
+        if (a >= b) return false;
+        for (int k = a + 1; k < b; k++) if (k == 0 ? lane(0) != null : laneCount == 0 || lane(k) != null) return false;
+        return true;
+    }
+
+    /**
+     * Inserts a lane between the adjacent lanes {@code a} &lt; {@code b} (§3.6): the free id between
+     * them (0 between −1 and 1), else {@code b} (or {@code a} on the left side) after moving that
+     * lane and every lane further out, with their notes and events, one id outwards. It appears at
+     * {@code beat}, growing over one beat from 0 to its neighbours' mean width, exponent 1.
+     * @return the new lane's id
+     */
+    public int insertLane(int a, int b, float beat) {
+        float w = 0.5f * (lane(a) != null ? lane(a).width : Lane.DEFAULT_WIDTH)
+            + 0.5f * (lane(b) != null ? lane(b).width : Lane.DEFAULT_WIDTH);
+        int id;
+        if (a < 0 && b > 0) id = 0;
+        else if (laneCount > 0 && b - a > 1) id = a + 1;
+        else if (a >= 0) shiftLanes(id = b, 1);
+        else shiftLanes(id = a, -1);
+        DLane l = new DLane(id);
+        l.width = w;
+        l.insert = new Ev(beat, beat + 1f, 0f, w, 1f);
+        lanes.add(l);
+        sortLanes();
+        if (laneCount > 0) laneCount = lanes.size();
+        return id;
+    }
+
+    /**
+     * Removes lane {@code id} and the notes on it, then moves the lanes further out one id back in (the reverse of
+     * {@link #insertLane}).
+     */
+    public void removeLane(int id) {
+        lanes.removeIf(l -> l.id == id);
+        notes.removeIf(n -> n.inLane() && n.lane == id);
+        if (id > 0) shiftLanes(id + 1, -1);
+        else if (id < 0) shiftLanes(id - 1, 1);
+        sortLanes();
+        if (laneCount > 0) laneCount = lanes.size();
+    }
+
+    /** Moves lane {@code from} and every lane further out from the axis (with their notes) by {@code by} ids. */
+    private void shiftLanes(int from, int by) {
+        for (DLane l : lanes) if (from > 0 ? l.id >= from : l.id <= from) l.id += by;
+        for (DNote n : notes) if (n.inLane() && (from > 0 ? n.lane >= from : n.lane <= from)) n.lane += by;
+    }
+
     public int laneIndex(int id) {
         for (int i = 0; i < lanes.size(); i++) if (lanes.get(i).id == id) return i;
         return -1;
     }
 
-    /** @return what lane {@code id} is called: its name, else its id */
-    public String laneLabel(int id) {
-        String n = names.get(id);
-        return n != null ? n : String.valueOf(id);
-    }
-
-    /** @return the lane other than {@code self} called {@code label} (by name or id), or null */
-    public Lane7 laneCalled(String label, Lane7 self) {
-        for (Lane7 l : lanes) if (l != self && laneLabel(l.id).equals(label)) return l;
-        return null;
-    }
-
-    /** @return the keys in lane {@code id} or spanning it, in time order */
-    public ArrayList<DKey> keysOn(int id) {
-        ArrayList<DKey> out = new ArrayList<>();
-        for (DKey k : keys) if (k.on(id)) out.add(k);
-        return out;
-    }
-
-    /**
-     * @return the keys that go with lane {@code id} when it moves or is copied: those in it and the waves and tides
-     *         spanning only it
-     */
-    public ArrayList<DKey> boundTo(int id) {
-        ArrayList<DKey> out = new ArrayList<>();
-        for (DKey k : keys) {
-            if (k.k.kind.spans() ? k.k.lanes.length == 1 && k.k.lanes[0] == id : k.k.lane == id) out.add(k);
-        }
-        return out;
-    }
-
-    // ================================================================== time
-
     /** @return the BPM in force at {@code beat}. */
     public float bpmAt(float beat) {
-        Tempo cur = bpms.get(0);
-        for (Tempo s : bpms) if (s.beat <= beat) cur = s;
+        Seg cur = bpms.get(0);
+        for (Seg s : bpms) if (s.beat <= beat) cur = s;
         return cur.bpm;
     }
 
@@ -438,7 +693,21 @@ public final class Doc {
         bpms.sort(Comparator.comparingDouble(s -> s.beat));
     }
 
-    /** @return milliseconds from beat 0 to {@code beat} on {@link #bpms} (negative before it). */
+    // ================================================================== 统一流速 (Kelvin 2026-10-15)
+
+    /** @return the flow BPM at {@code beat} ({@link #flows}, or the tempo when there are none). */
+    public float flowAt(float beat) {
+        if (flows.isEmpty()) return bpmAt(beat);
+        Seg cur = flows.get(0);
+        for (Seg s : flows) if (s.beat <= beat) cur = s;
+        return cur.bpm;
+    }
+
+    public void sortFlows() {
+        flows.sort(Comparator.comparingDouble(s -> s.beat));
+    }
+
+    /** @return milliseconds from beat 0 to {@code beat} on {@link #bpms} (negative before it; CHART_FORMAT §2.1). */
     public double msOf(double beat) {
         double lo = Math.min(0, beat), hi = Math.max(0, beat), sum = 0;
         for (int i = 0; i < bpms.size(); i++) {
@@ -463,1121 +732,409 @@ public final class Doc {
         return 0;
     }
 
-    /** @return the last beat anything uses: a key's end, a segment's end, a tempo change (0 for an empty chart) */
+    /** @return the fall speed in ref units per beat at {@code beat}: 540, or 540 per flow beat under 统一流速. */
+    public float speed(float beat) {
+        return flowFall ? APPROACH * flowAt(beat) / bpmAt(beat) : APPROACH;
+    }
+
+    /** @return the start beat of a fall of {@code flowBeats} flow beats that ends at {@code judgement}. */
+    public float flowStart(float judgement, float flowBeats) {
+        return (float) beatOf(msOf(judgement) - flowBeats * 60000.0 / flowAt(judgement));
+    }
+
+    /** @return the suggested tail: {@link #APPROACH} per beat of the duration, per flow beat under 统一流速. */
+    public float autoHeight(DNote n) {
+        if (!flowFall) return n.duration * APPROACH;
+        return (float) (APPROACH * (msOf(n.judgement + n.duration) - msOf(n.judgement))
+            * flowAt(n.judgement) / 60000.0);
+    }
+
+    /** @return whether {@code n}'s tail is at a suggested length (it then follows duration and flow changes). */
+    public boolean autoTail(DNote n) {
+        return n.height <= 0f || Math.abs(n.height - n.duration * APPROACH) < 1f
+            || (!Float.isNaN(n.autoH) && Math.abs(n.height - n.autoH) < 1f) || Math.abs(n.height - autoHeight(n)) < 1f;
+    }
+
+    public void setAutoTail(DNote n) {
+        n.height = autoHeight(n);
+        n.autoH = flowFall ? n.height : Float.NaN;
+    }
+
+    /** Under 统一流速: turns {@code n}'s single fall (as {@link DNote#approach} sets it) into a flow fall. */
+    public void linkFlow(DNote n) {
+        if (!flowFall || n.move.size() != 1) return;
+        boolean tail = n.sustained() && autoTail(n);
+        Ev e = n.move.get(0);
+        e.flow = e.end - e.start;
+        e.start = flowStart(n.judgement, e.flow);
+        if (tail) setAutoTail(n);
+    }
+
+    // ================================================================== 不跟判定线
+
+    /** Sampling steps of {@link #holdStill} (beats): where the line eases, and where only the note's own fall eases. */
+    static final float STILL_STEP = 1f / 64f, STILL_STEP_FALL = 1f / 16f;
+
+    /**
+     * 不跟判定线 (Kelvin 2026-11-03): from {@code a} to {@code b} the notes stay where they would be if their line
+     * stayed where it is at {@code a}, by rewriting their movement events (the game is not changed). Over that time
+     * each note's distance gets the line's offset added back (sky: + (U(t) − U(a)), ground: − (L(t) − L(a))): pieces
+     * follow every movement and line event boundary, linear pieces stay one piece, eased ones are cut every
+     * {@link #STILL_STEP} beats (1/16 beat where only the fall eases). Events running on past {@code b} are rebuilt
+     * unchanged from there. A note on the default fall gets it written out first; the rebuilt events are absolute
+     * and not linked to a flow speed. Notes on a 公转 radius or angle are skipped (their place comes from the orbit).
+     * @return {changed notes, skipped orbit notes}
+     */
+    public int[] holdStill(List<DNote> sel, float a, float b) {
+        int changed = 0, skipped = 0;
+        if (!(b > a)) return new int[]{0, 0};
+        for (DNote n : sel) {
+            if (n.polar()) {
+                skipped++;
+                continue;
+            }
+            boolean wrote = n.move.isEmpty() && !n.noApproach();
+            if (wrote) {
+                Ev e = new Ev(n.judgement - Note.DEFAULT_APPROACH_BEATS, n.judgement, SPAWN, 0f, 1f);
+                e.rel = true;
+                n.move.add(e);
+            }
+            boolean up = n.line == Line.UPPER;
+            List<Ev> line = up ? upperEv : lowerEv;
+            float base = up ? upper : lower;
+            if (stillNote(n, line, base, up ? 1f : -1f, a, b)) changed++;
+            else if (wrote) n.move.clear();
+        }
+        return new int[]{changed, skipped};
+    }
+
+    /** One note of {@link #holdStill}. @return whether its movement changed */
+    private static boolean stillNote(DNote n, List<Ev> line, float base, float sign, float from, float to) {
+        float ref = lineAt(line, base, from);
+        // only the part where the line is away from ref is rebuilt; the note's other events stay as they are
+        ArrayList<Float> lc = new ArrayList<>();
+        lc.add(from);
+        lc.add(to);
+        for (Ev e : line) {
+            lc.add(e.start);
+            lc.add(e.end);
+        }
+        lc.removeIf(t -> t < from || t > to);
+        lc.sort(null);
+        float a = Float.NaN, b = Float.NaN;
+        for (int i = 0; i + 1 < lc.size(); i++) {
+            float x0 = lc.get(i), x1 = lc.get(i + 1);
+            if (x1 - x0 < 1e-5f) continue;
+            Ev le = cover(line, (x0 + x1) * 0.5f);
+            boolean away = le == null ? base != ref : le.from != ref || le.to != ref;
+            if (!away) continue;
+            if (Float.isNaN(a)) a = x0;
+            b = x1;
+        }
+        if (Float.isNaN(a)) return false;
+        ArrayList<Ev> old = new ArrayList<>(n.move);
+        old.sort(Comparator.comparingDouble(e -> e.start));   // stable, as the game sorts its copy
+        float r = b;
+        for (boolean grew = true; grew; ) {
+            grew = false;
+            for (Ev e : old) {
+                if (e.start < r && e.end > a && e.end > r) {
+                    r = e.end;
+                    grew = true;
+                }
+            }
+        }
+        ArrayList<Float> cuts = new ArrayList<>();
+        cuts.add(a);
+        cuts.add(b);
+        cuts.add(r);
+        for (Ev e : old) {
+            cuts.add(e.start);
+            cuts.add(e.end);
+        }
+        for (Ev e : line) {
+            cuts.add(e.start);
+            cuts.add(e.end);
+        }
+        final float lo = a, hi = r;
+        cuts.removeIf(t -> t < lo || t > hi);
+        cuts.sort(null);
+        ArrayList<Ev> out = new ArrayList<>();
+        boolean touched = false;
+        for (int i = 0; i + 1 < cuts.size(); i++) {
+            float x0 = cuts.get(i), x1 = cuts.get(i + 1);
+            if (x1 - x0 < 1e-5f) continue;
+            float mid = (x0 + x1) * 0.5f;
+            Ev e = cover(old, mid);
+            if (e == null) continue;
+            touched = true;
+            boolean inside = mid < b;
+            Ev le = inside ? cover(line, mid) : null;
+            boolean lineFlat = !inside || le == null || le.from == le.to || le.end <= le.start;
+            boolean noteFlat = e.exp == 1f || e.from == e.to || e.end <= e.start;
+            if (noteFlat && (lineFlat || le.exp == 1f)) {
+                out.add(still(e, le, inside, line, base, ref, sign, x0, x1, 1f));
+            } else if (lineFlat && Math.abs(x0 - e.start) < 1e-5f) {
+                out.add(still(e, le, inside, line, base, ref, sign, x0, x1, e.exp));
+            } else {
+                float step = lineFlat || le.exp == 1f ? STILL_STEP_FALL : STILL_STEP;
+                int k = Math.max(1, (int) Math.ceil((x1 - x0) / step - 1e-4f));
+                for (int j = 0; j < k; j++) {
+                    out.add(still(e, le, inside, line, base, ref, sign, x0 + (x1 - x0) * j / k,
+                        j == k - 1 ? x1 : x0 + (x1 - x0) * (j + 1) / k, 1f));
+                }
+            }
+        }
+        if (!touched) return false;
+        n.move.clear();
+        for (Ev e : old) {
+            if (!(e.start < r && e.end > a)) {
+                n.move.add(e);
+            } else if (e.start < a) {
+                // the part before a keeps its own curve exactly
+                Ev l = new Ev(e.start, a, e.from, e.valueAt(a), e.exp);
+                n.move.add(l);
+            }
+        }
+        n.move.addAll(out);
+        n.move.sort(Comparator.comparingDouble(e -> e.start));
+        return true;
+    }
+
+    /** A rebuilt piece of {@link #stillNote} from {@code x0} to {@code x1}: absolute, no flow. */
+    private static Ev still(Ev e, Ev le, boolean inside, List<Ev> line, float base, float ref, float sign, float x0,
+                            float x1, float exp) {
+        return new Ev(x0, x1, e.valueAt(x0) + offset(le, inside, base, ref, sign, x0),
+            e.valueAt(x1) + offset(le, inside, base, ref, sign, x1), exp);
+    }
+
+    /** @return what {@link #stillNote} adds at {@code t}: the line's move from {@code ref}, signed for the line. */
+    private static float offset(Ev le, boolean inside, float base, float ref, float sign, float t) {
+        if (!inside) return 0f;
+        return sign * ((le != null ? le.valueAt(t) : base) - ref);
+    }
+
+    /**
+     * @return the event the game evaluates at {@code t} (the last one by start that starts at or before it, as
+     *         {@code Events.calculateValue}) when it covers {@code t}, else null (the base value applies)
+     */
+    private static Ev cover(List<Ev> list, float t) {
+        Ev best = null;
+        for (Ev e : list) if (e.start <= t && (best == null || e.start >= best.start)) best = e;
+        return best != null && t <= best.end ? best : null;
+    }
+
+    /** @return the value of a line channel at {@code t}: its covering event's, else {@code base}. */
+    static float lineAt(List<Ev> line, float base, float t) {
+        Ev e = cover(line, t);
+        return e != null ? e.valueAt(t) : base;
+    }
+
+    /**
+     * Run on every change: each flow fall ({@link Ev#flow}) starts that many flow beats before its
+     * judgement on the current tempo and flow BPM, and a tail still at its suggested length follows.
+     * @return how many falls moved
+     */
+    public int reflow() {
+        int moved = 0;
+        for (DNote n : notes) {
+            boolean linked = false;
+            for (Ev e : n.move) {
+                if (Float.isNaN(e.flow)) continue;
+                linked = true;
+                float a = flowStart(n.judgement, e.flow);
+                if (a != e.start || e.end != n.judgement) {
+                    e.start = a;
+                    e.end = n.judgement;
+                    moved++;
+                }
+            }
+            if (linked && flowFall && n.sustained() && !Float.isNaN(n.autoH)
+                && Math.abs(n.height - n.autoH) < 1f) setAutoTail(n);
+        }
+        return moved;
+    }
+
+    /**
+     * Switches 统一拍数 / 统一流速 for the whole chart (the caller marks undo). To flow, a note whose
+     * movement is one relative fall onto the line (or none: the game's default approach) keeps its
+     * number of beats as flow beats; back, each flow fall keeps its number as plain beats. Their
+     * tails at a suggested length follow.
+     * @return how many notes changed
+     */
+    public int setFallBy(boolean flow) {
+        boolean[] tails = new boolean[notes.size()];
+        for (int i = 0; i < tails.length; i++) tails[i] = notes.get(i).sustained() && autoTail(notes.get(i));
+        flowFall = flow;
+        int changed = 0;
+        for (int i = 0; i < tails.length; i++) {
+            DNote n = notes.get(i);
+            boolean hit = false;
+            if (flow) {
+                // no movement = the game's default approach: written out so it can follow the flow
+                if (n.move.isEmpty() && !n.noApproach()) n.approach(Note.DEFAULT_APPROACH_BEATS, SPAWN, 1f);
+                Ev e = n.move.size() == 1 ? n.move.get(0) : null;
+                if (e != null && e.rel && Float.isNaN(e.flow) && Math.abs(e.end - n.judgement) < 1e-4f && e.to == 0f
+                    && e.start < e.end) {
+                    e.flow = n.judgement - e.start;
+                    hit = true;
+                }
+            } else {
+                for (Ev e : n.move) {
+                    if (Float.isNaN(e.flow)) continue;
+                    e.start = n.judgement - e.flow;
+                    e.end = n.judgement;
+                    e.flow = Float.NaN;
+                    hit = true;
+                }
+            }
+            if (hit) {
+                changed++;
+                if (tails[i]) setAutoTail(n);
+            }
+        }
+        reflow();
+        return changed;
+    }
+
+    public void sortLanes() {
+        lanes.sort(Comparator.comparingInt(l -> l.id));
+    }
+
+    /** Sorts notes by judgement (stable), then every event list by start (stable). */
+    public void sortAll() {
+        notes.sort(Comparator.comparingDouble(n -> n.judgement));
+        Comparator<Ev> byStart = Comparator.comparingDouble(e -> e.start);
+        for (DNote n : notes) {
+            n.move.sort(byStart);
+            n.rot.sort(byStart);
+            n.offEv.sort(byStart);
+            n.orbXEv.sort(byStart);
+            n.orbYEv.sort(byStart);
+            n.orbRadEv.sort(byStart);
+            n.orbAngEv.sort(byStart);
+            n.alpha.sort(byStart);
+            n.heightEv.sort(byStart);
+        }
+        for (DLane l : lanes) {
+            l.widthEv.sort(byStart);
+            l.opacityEv.sort(byStart);
+        }
+        upperEv.sort(byStart);
+        lowerEv.sort(byStart);
+        cameraFrameEv.sort(byStart);
+        laneScaleEv.sort(byStart);
+        lineOpacityEv.sort(byStart);
+        sortBpms();
+        sortLanes();
+    }
+
+    /** @return the last beat any note, veil end or tempo change uses (0 for an empty chart). */
     public float lastBeat() {
         float b = 0f;
-        for (DKey k : keys) if (Float.isFinite(k.end())) b = Math.max(b, k.end());
-        for (Lane7 l : lanes) for (Fn f : fns(l)) b = Math.max(b, lastTf(f));
-        for (DVol v : vols) {
-            for (Fn f : fns(v.v)) b = Math.max(b, lastTf(f));
-        }
-        for (Group7 g : groups) for (Fn f : fns(g)) b = Math.max(b, lastTf(f));
-        b = Math.max(b, Math.max(lastTf(camera.x), Math.max(lastTf(camera.y), lastTf(camera.z))));
-        b = Math.max(b, lastTf(fov));
-        for (Tempo s : bpms) b = Math.max(b, s.beat);
-        return b;
-    }
-
-    // ================================================================== keys
-
-    /** Keeps {@link #keys} in judge-beat order (stable: keys at one beat keep their order). */
-    public void sortKeys() {
-        keys.sort(Comparator.comparingDouble(k -> {
-            float j = k.judge();
-            return Float.isNaN(j) ? Float.POSITIVE_INFINITY : j;
-        }));
-    }
-
-    /**
-     * @return a new key of {@code kind} in lane {@code lane} (a wave or tide spans it), judged at {@code beat}
-     *         with the default fall, {@code len} beats long when it has a height
-     */
-    public static Key7 newKey(KeyKind kind, int lane, boolean sky, float beat, float len) {
-        Key7 k = new Key7();
-        k.kind = kind;
-        k.lane = lane;
-        k.lanes = kind.spans() ? new int[] {lane} : new int[0];
-        k.sky = sky;
-        defaultFall(k, beat);
-        if (kind.hasHeight()) setLength(k, len);
-        return k;
-    }
-
-    /** Gives {@code k} the default fall ending at {@code beat}: one segment over 2 beats, 1080 → 0. */
-    public static void defaultFall(Key7 k, float beat) {
-        k.h.segs.clear();
-        k.h.constant = 0f;
-        k.h.segs.add(new Seg(beat - APPROACH_BEATS, beat, SPAWN, 0f, 1f));
-    }
-
-    /**
-     * Gives {@code k} a fall of {@code beats} beats from {@code from} to its face, eased by {@code e}, ending at its
-     * judge beat (unchanged); 0 beats = no approach: it shows on its face at its judge beat.
-     */
-    public static void fall(Key7 k, float beats, float from, float e) {
-        float j = k.judgeBeat();
-        if (!Float.isFinite(j)) return;
-        k.h.segs.clear();
-        k.h.constant = 0f;
-        if (beats > 0f) k.h.segs.add(new Seg(j - beats, j, from, 0f, e > 0f ? e : 1f));
-        else k.h.segs.add(new Seg(j, j, 0f, 0f, 1f));
-    }
-
-    /** Moves key {@code k} (its h, H and opacity o, its 残影 · 故障 · 扭曲 ranges) by {@code by} beats. */
-    public static void shiftKey(Key7 k, float by) {
-        shift(k.h, by);
-        shift(k.H, by);
-        shift(k.o, by);
-        if (by == 0f) return;
-        for (int i = 0; i < k.trails.size(); i++) k.trails.set(i, trail(k.trails.get(i), by));
-        for (int i = 0; i < k.glitches.size(); i++) k.glitches.set(i, glitch(k.glitches.get(i), by));
-        for (int i = 0; i < k.distortions.size(); i++) k.distortions.set(i, distortion(k.distortions.get(i), by));
-    }
-
-    /** @return trail {@code t} over its range moved by {@code by} beats (no bound stays none) */
-    static NoteTrail trail(NoteTrail t, float by) {
-        return NoteTrail.of(t.length(), t.density(), t.alpha(), t.fade(), t.mode(), t.from() + by, t.to() + by);
-    }
-
-    /** @return glitch segment {@code x} moved by {@code by} beats */
-    static NoteGlitch glitch(NoteGlitch x, float by) {
-        return NoteGlitch.of(x.from() + by, x.to() + by, x.intensity(), x.intensityEnd(), x.exponent(), x.rate(),
-            x.split(), x.slice(), x.flicker(), x.curve());
-    }
-
-    /** @return distortion segment {@code x} moved by {@code by} beats */
-    static NoteDistortion distortion(NoteDistortion x, float by) {
-        return NoteDistortion.of(x.from() + by, x.to() + by, x.intensity(), x.intensityEnd(), x.exponent(), x.curve());
-    }
-
-    /** Moves key {@code k} so it is judged at {@code beat} (no change without an h segment). */
-    public static void setJudge(Key7 k, float beat) {
-        float j = k.judgeBeat();
-        if (Float.isFinite(j) && Float.isFinite(beat)) shiftKey(k, beat - j);
-    }
-
-    /** @return how many beats a stream or tide lasts after its judge beat (0 for the others or without H segments) */
-    public static float length(Key7 k) {
-        if (!k.kind.hasHeight() || k.H.isEmpty()) return 0f;
-        return Math.max(0f, k.H.lastTf() - k.judgeBeat());
-    }
-
-    /**
-     * Makes a stream or tide {@code len} beats long: H one segment from its judge beat, {@code 540·len} → 0 (held
-     * before it, so it falls at full length as before); 0 = no height.
-     */
-    public static void setLength(Key7 k, float len) {
-        k.H.segs.clear();
-        k.H.constant = 0f;
-        float j = k.judgeBeat();
-        if (!(len > 0f) || !Float.isFinite(j)) return;
-        k.H.segs.add(new Seg(j, j + len, APPROACH * len, 0f, 1f));
-    }
-
-    /** Changes a key's kind; a kind without a height loses H, one with a height gets {@code len} beats. */
-    public static void setKind(Key7 k, KeyKind kind, float len) {
-        boolean had = k.kind.hasHeight();
-        if (kind.spans() && !k.kind.spans()) k.lanes = new int[] {k.lane};
-        if (!kind.spans() && k.kind.spans() && k.lanes.length > 0) {
-            k.lane = k.lanes[0];
-            k.lanes = new int[0];
-        }
-        k.kind = kind;
-        if (!kind.hasHeight()) {
-            k.H.segs.clear();
-            k.H.constant = 0f;
-        } else if (!had) {
-            setLength(k, len);
-        }
-    }
-
-    // ================================================================== lanes
-
-    /** @return an id no lane has: one more than the largest (1 for the first) */
-    public int nextLaneId() {
-        int id = 0;
-        for (Lane7 l : lanes) id = Math.max(id, l.id);
-        return id + 1;
-    }
-
-    /** @return the origin x of lane {@code l} at {@code beat} */
-    public static float xAt(Lane7 l, float beat) {
-        return l.v.x.at(beat);
-    }
-
-    /**
-     * @return where a new lane goes at {@code beat}: one step right of the rightmost lane ({@code right}) or left of
-     *         the leftmost, 140 / −140 when there is none
-     */
-    public float outerX(boolean right, float beat) {
-        if (lanes.isEmpty()) return right ? LANE_STEP / 2f : -LANE_STEP / 2f;
-        float x = right ? Float.NEGATIVE_INFINITY : Float.POSITIVE_INFINITY;
-        for (Lane7 l : lanes) x = right ? Math.max(x, xAt(l, beat)) : Math.min(x, xAt(l, beat));
-        return right ? x + LANE_STEP : x - LANE_STEP;
-    }
-
-    /** @return whether a new lane goes on the right: that side has no more lanes than the left */
-    public boolean addsRight(float beat) {
-        int left = 0, right = 0;
-        for (Lane7 l : lanes) {
-            if (xAt(l, beat) < 0f) left++;
-            else right++;
-        }
-        return right <= left;
-    }
-
-    /**
-     * Adds a lane at the outer end (right or left, whichever has fewer) that comes in at {@code beat} (NaN: there
-     * from the start). @return it
-     */
-    public Lane7 addLane(float beat) {
-        float at = Float.isFinite(beat) ? beat : 0f;
-        boolean right = addsRight(at);
-        Lane7 l = new Lane7(nextLaneId(), outerX(right, at));
-        if (Float.isFinite(beat)) setAppear(l, beat, 0f, 1f);
-        if (right) lanes.add(l);
-        else lanes.add(0, l);
-        return l;
-    }
-
-    /** Removes lane {@code id}, its name and its keys; waves and tides spanning it lose it (gone with no lane left). */
-    public void removeLane(int id) {
-        Lane7 l = lane(id);
-        if (l == null) return;
-        lanes.remove(l);
-        names.remove(id);
-        keys.removeIf(k -> {
-            if (!k.k.kind.spans()) return k.k.lane == id;
-            int n = 0;
-            for (int x : k.k.lanes) if (x != id) n++;
-            if (n == k.k.lanes.length) return false;
-            int[] rest = new int[n];
-            n = 0;
-            for (int x : k.k.lanes) if (x != id) rest[n++] = x;
-            k.k.lanes = rest;
-            if (n > 0) k.k.lane = rest[0];
-            return n == 0;
-        });
-    }
-
-    /**
-     * Moves lane {@code l}'s functions, its 残影 · 故障 · 扭曲 ranges and the keys that go with it ({@link #boundTo}) by
-     * {@code by} beats.
-     */
-    public void moveLane(Lane7 l, float by) {
-        for (Fn f : fns(l)) shift(f, by);
-        if (by != 0f) {
-            for (int i = 0; i < l.trails.size(); i++) l.trails.set(i, trail(l.trails.get(i), by));
-            for (int i = 0; i < l.glitches.size(); i++) l.glitches.set(i, glitch(l.glitches.get(i), by));
-            for (int i = 0; i < l.distortions.size(); i++) l.distortions.set(i, distortion(l.distortions.get(i), by));
-        }
-        for (DKey k : boundTo(l.id)) shiftKey(k.k, by);
-        sortKeys();
-    }
-
-    // ------------------------------------------------------------------ 出现 / 消失 (written as w segments)
-
-    /** @return {@code f}'s 出现 segment: its first segment when it starts from 0, else null */
-    public static Seg appearSeg(Fn f) {
-        if (f.segs.isEmpty()) return null;
-        Seg s = f.segs.get(0);
-        return s.xi == 0f && s.xf != 0f ? s : null;
-    }
-
-    /** @return {@code f}'s 消失 segment: its last segment when it ends at 0 (not its 出现), else null */
-    public static Seg vanishSeg(Fn f) {
-        if (f.segs.isEmpty()) return null;
-        Seg s = f.segs.get(f.segs.size() - 1);
-        return s.xf == 0f && s.xi != 0f ? s : null;
-    }
-
-    /** @return the value {@code f} has when its object is fully there (between its 出现 and its 消失) */
-    public static float fullValue(Fn f) {
-        Seg a = appearSeg(f);
-        if (a != null) return a.xf;
-        Seg v = vanishSeg(f);
-        if (v != null) return v.xi;
-        if (f.segs.isEmpty()) return f.constant;
-        return f.at(f.firstTi());
-    }
-
-    /**
-     * {@code f}'s object comes in at {@code beat}, growing over {@code len} beats (0 = at once) with ease {@code e}:
-     * its first segment from 0 to its full value ({@code dflt} when that is 0), replacing an earlier 出现.
-     */
-    public static void setAppear(Fn f, float beat, float len, float e, float dflt) {
-        float w = fullValue(f);
-        if (!(w != 0f)) w = dflt;
-        Seg old = appearSeg(f);
-        if (old != null) f.segs.remove(old);
-        f.segs.add(0, new Seg(beat, beat + Math.max(0f, len), 0f, w, e > 0f ? e : 1f));
-        f.sort();
-    }
-
-    /** {@code f}'s object is there from the start: its 出现 segment goes (its full value stays). */
-    public static void clearAppear(Fn f) {
-        Seg s = appearSeg(f);
-        if (s == null) return;
-        f.segs.remove(s);
-        if (f.segs.isEmpty()) f.constant = s.xf;
-    }
-
-    /** {@code f}'s object goes from {@code beat} over {@code len} beats (0 = at once): its last segment to 0. */
-    public static void setVanish(Fn f, float beat, float len, float e, float dflt) {
-        Seg old = vanishSeg(f);
-        if (old != null) f.segs.remove(old);
-        float w = f.segs.isEmpty() ? f.constant : f.at(beat);
-        if (!(w != 0f)) w = fullValue(f);
-        if (!(w != 0f)) w = dflt;
-        f.segs.add(new Seg(beat, beat + Math.max(0f, len), w, 0f, e > 0f ? e : 1f));
-        f.sort();
-    }
-
-    /** {@code f}'s object stays: its 消失 segment goes. */
-    public static void clearVanish(Fn f) {
-        Seg s = vanishSeg(f);
-        if (s == null) return;
-        f.segs.remove(s);
-        if (f.segs.isEmpty()) f.constant = s.xi;
-    }
-
-    /** @return lane {@code l}'s 出现 segment (its width from 0), else null */
-    public static Seg appearSeg(Lane7 l) {
-        return appearSeg(l.w);
-    }
-
-    /** @return lane {@code l}'s 消失 segment (its width to 0), else null */
-    public static Seg vanishSeg(Lane7 l) {
-        return vanishSeg(l.w);
-    }
-
-    /** @return the beat lane {@code l} comes in, NaN when it is there from the start */
-    public static float appearBeat(Lane7 l) {
-        Seg s = appearSeg(l);
-        return s != null ? s.ti : Float.NaN;
-    }
-
-    /** @return the beat lane {@code l} starts to go, NaN when it stays */
-    public static float vanishBeat(Lane7 l) {
-        Seg s = vanishSeg(l);
-        return s != null ? s.ti : Float.NaN;
-    }
-
-    /** Lane {@code l} comes in at {@code beat}, its width growing from 0 over {@code len} beats (0 = at once). */
-    public static void setAppear(Lane7 l, float beat, float len, float e) {
-        setAppear(l.w, beat, len, e, LANE_W);
-    }
-
-    /** Lane {@code l} is there from the start: its 出现 segment goes (its width stays). */
-    public static void clearAppear(Lane7 l) {
-        clearAppear(l.w);
-    }
-
-    /** Lane {@code l} goes from {@code beat} over {@code len} beats (0 = at once): its last w segment to 0. */
-    public static void setVanish(Lane7 l, float beat, float len, float e) {
-        setVanish(l.w, beat, len, e, LANE_W);
-    }
-
-    /** Lane {@code l} stays: its 消失 segment goes. */
-    public static void clearVanish(Lane7 l) {
-        clearVanish(l.w);
-    }
-
-    // ------------------------------------------------------------------ veils and curtains
-
-    /** The size a new veil or curtain has, each way. */
-    public static final float VOL_SIZE = 480f;
-
-    /** @return every function of volume {@code v}: V w h d, p x y z, o x y z, a curtain's blur b */
-    public static Fn[] fns(Volume7 v) {
-        return new Fn[] {v.V.x, v.V.y, v.V.z, v.p.x, v.p.y, v.p.z, v.o.x, v.o.y, v.o.z, v.b};
-    }
-
-    /** @return group g's functions: P x y z, R x y z, K, o */
-    public static Fn[] fns(Group7 g) {
-        return new Fn[] {g.P.x, g.P.y, g.P.z, g.R.x, g.R.y, g.R.z, g.K, g.o};
-    }
-
-    /** @return group {@code id}, or null */
-    public Group7 group(int id) {
-        if (id == 0) return null;
-        for (Group7 g : groups) if (g.id == id) return g;
-        return null;
-    }
-
-    // ================================================================== groups (组, chart 2.1)
-
-    /** @return an id no group has: one more than the largest (1 for the first) */
-    public int nextGroupId() {
-        int id = 0;
-        for (Group7 g : groups) id = Math.max(id, g.id);
-        return id + 1;
-    }
-
-    /** @return what group g is called: its name, else 「组」 and its id */
-    public static String groupLabel(Group7 g) {
-        return g.name != null && !g.name.trim().isEmpty() ? g.name.trim() : "组 " + g.id;
-    }
-
-    /** @return the id of the group group {@code id} is in, 0 for none (or one that is not there) */
-    public int parentOf(int id) {
-        Group7 g = group(id);
-        return g != null && group(g.p) != null ? g.p : 0;
-    }
-
-    /**
-     * @return what a click on a thing in group {@code g} (0: none) picks while group {@code level} is entered (0: the
-     *         chart): 0 the thing itself (it is right in level), else the group right under level that it is in;
-     *         {@link Integer#MIN_VALUE} when it is not in level
-     */
-    public int pickIn(int g, int level) {
-        int below = 0;
-        for (int i = 0; i <= groups.size(); i++) {                     // up the chain (a ring ends)
-            if (g == level) return below;
-            if (group(g) == null) return level == 0 ? below : Integer.MIN_VALUE;
-            below = g;
-            g = parentOf(g);
-        }
-        return Integer.MIN_VALUE;
-    }
-
-    /** @return whether a thing in group {@code g} (0: none) is in group {@code id}, at any depth */
-    public boolean within(int g, int id) {
-        for (int i = 0; i <= groups.size() && g != 0; i++) {
-            if (g == id) return true;
-            g = parentOf(g);
-        }
-        return false;
-    }
-
-    /** @return how many lanes are in group {@code id}, its groups' too */
-    public int laneCount(int id) {
-        int n = 0;
-        for (Lane7 l : lanes) if (within(l.g, id)) n++;
-        return n;
-    }
-
-    /**
-     * 成组 (Ctrl+G): a new group in group {@code parent} (0: the chart) holding lanes {@code ls} and groups {@code gs}
-     * (all right in parent). Its centre is where theirs are on average at beat {@code t} (rounded) and each of them
-     * moves the other way by as much, so nothing moves. @return it
-     */
-    public Group7 makeGroup(List<Lane7> ls, List<Group7> gs, int parent, float t) {
-        Group7 g = new Group7(nextGroupId());
-        g.p = parent;
-        g.name = "组 " + g.id;
-        float[] c = new float[3];
-        for (Lane7 l : ls) addTo(c, l.v.x.at(t), l.v.y.at(t), l.v.z.at(t));
-        for (Group7 h : gs) addTo(c, h.P.x.at(t), h.P.y.at(t), h.P.z.at(t));
-        int n = Math.max(1, ls.size() + gs.size());
-        for (int i = 0; i < 3; i++) c[i] = Float.isFinite(c[i]) ? Math.round(c[i] / n) : 0f;
-        g.P.x.constant = c[0];
-        g.P.y.constant = c[1];
-        g.P.z.constant = c[2];
-        for (Lane7 l : ls) {
-            offset3(l.v.x, l.v.y, l.v.z, c, -1f);
-            l.g = g.id;
-        }
-        for (Group7 h : gs) {
-            offset3(h.P.x, h.P.y, h.P.z, c, -1f);
-            h.p = g.id;
-        }
-        groups.add(g);
-        return g;
-    }
-
-    private static void addTo(float[] c, float x, float y, float z) {
-        c[0] += x;
-        c[1] += y;
-        c[2] += z;
-    }
-
-    private static void offset3(Fn x, Fn y, Fn z, float[] c, float k) {
-        offset(x, c[0] * k);
-        offset(y, c[1] * k);
-        offset(z, c[2] * k);
-    }
-
-    /** Multiplies f's values by k (its constant and its segments' ends). */
-    public static void scale(Fn f, float k) {
-        f.constant *= k;
-        for (Seg s : f.segs) {
-            s.xi *= k;
-            s.xf *= k;
-        }
-    }
-
-    /**
-     * 解组: group {@code id}'s lanes and groups go into the group it is in (0: the chart), each where it is now (its
-     * origin or centre through the group's move, turn and size, its sizes and its keys' falls times the group's size,
-     * its opacity times the group's), and the group goes. A group that moves (with segments) is not taken apart, nor a
-     * turned one with something in it that moves or turns: that would change how they move.
-     *
-     * @return null when done, else why not (nothing changed)
-     */
-    public String ungroup(int id) {
-        Group7 g = group(id);
-        if (g == null) return "没有这个组";
-        for (Fn f : fns(g)) {
-            if (!f.segs.isEmpty()) return "组「" + groupLabel(g) + "」的位置、旋转、缩放或透明度有分段（在动），解组以后动作会变："
-                + "先去掉这些分段再解组";
-        }
-        float k = g.K.constant, o = g.o.constant >= 0f ? Math.min(1f, g.o.constant) : g.o.constant < 0f ? 0f : 1f;
-        if (!(k > 0f) || k == Float.POSITIVE_INFINITY) return "组「" + groupLabel(g) + "」的缩放是 0，解组会让里面的东西没了大小";
-        Group7 at = g.copy();                                           // its turn alone
-        at.p = 0;
-        at.P.x.constant = at.P.y.constant = at.P.z.constant = 0f;
-        at.K.constant = 1f;
-        Group7.Pose turn = new Group7.Pose(at, null).at(0f);
-        float[] m = turn.m, cv = {g.P.x.constant, g.P.y.constant, g.P.z.constant};
-        if (turn.turned) {
-            for (Lane7 l : lanes) {
-                if (l.g != id) continue;
-                for (Fn f : new Fn[]{l.v.x, l.v.y, l.v.z, l.u.x, l.u.y, l.u.z, l.n.x, l.n.y, l.n.z, l.R.x, l.R.y,
-                    l.R.z}) {
-                    if (!f.segs.isEmpty()) return "组「" + groupLabel(g) + "」转过，里面的轨道「" + laneLabel(l.id)
-                        + "」又在移动或转向：先把组的旋转改回 0 再解组";
-                }
-            }
-            for (Group7 h : groups) {
-                if (h.p != id) continue;
-                for (Fn f : new Fn[]{h.P.x, h.P.y, h.P.z, h.R.x, h.R.y, h.R.z}) {
-                    if (!f.segs.isEmpty()) return "组「" + groupLabel(g) + "」转过，里面的组「" + groupLabel(h)
-                        + "」又在移动或转：先把组的旋转改回 0 再解组";
-                }
-            }
-        }
-        int up = parentOf(id);
-        float[] a = new float[9], q = new float[3];
-        java.util.HashSet<DKey> sized = new java.util.HashSet<>();
-        for (Lane7 l : lanes) {
-            if (l.g != id) continue;
-            if (turn.turned) {                                          // all of it fixed: turn it as the game did
-                plainAxes(l, 0f, a);
-                turnInto(m, l.v.x.constant, l.v.y.constant, l.v.z.constant, q);
-                setConst(l.v, q[0] * k + cv[0], q[1] * k + cv[1], q[2] * k + cv[2]);
-                turnInto(m, l.u.x.constant, l.u.y.constant, l.u.z.constant, q);
-                setConst(l.u, q[0], q[1], q[2]);
-                turnInto(m, -a[6], -a[7], -a[8], q);                    // it faces where it faced: n = −depth
-                setConst(l.n, q[0], q[1], q[2]);
-                turnR(l, m);
-            } else {
-                for (int i = 0; i < 3; i++) {
-                    Fn f = i == 0 ? l.v.x : i == 1 ? l.v.y : l.v.z;
-                    scale(f, k);
-                    offset(f, cv[i]);
-                }
-            }
-            for (Fn f : new Fn[]{l.w, l.h, l.S, l.s, l.F, l.f}) scale(f, k);
-            if (o != 1f) scale(l.o, o);
-            for (DKey dk : keys) {
-                if (dk.lane() != l.id || !sized.add(dk)) continue;
-                scale(dk.k.h, k);
-                scale(dk.k.H, k);
-            }
-            l.g = up;
-        }
-        for (Group7 h : groups) {
-            if (h.p != id) continue;
-            if (turn.turned) {
-                turnInto(m, h.P.x.constant, h.P.y.constant, h.P.z.constant, q);
-                setConst(h.P, q[0] * k + cv[0], q[1] * k + cv[1], q[2] * k + cv[2]);
-                Group7 own = h.copy();
-                own.p = 0;
-                own.P.x.constant = own.P.y.constant = own.P.z.constant = 0f;
-                own.K.constant = 1f;
-                float[] r = new Group7.Pose(own, null).at(0f).m, both = new float[9];
-                for (int i = 0; i < 3; i++) {
-                    for (int j = 0; j < 3; j++) {
-                        both[3 * i + j] = m[3 * i] * r[j] + m[3 * i + 1] * r[3 + j] + m[3 * i + 2] * r[6 + j];
-                    }
-                }
-                euler(both, q);
-                setConst(h.R, q[0], q[1], q[2]);
-            } else {
-                for (int i = 0; i < 3; i++) {
-                    Fn f = i == 0 ? h.P.x : i == 1 ? h.P.y : h.P.z;
-                    scale(f, k);
-                    offset(f, cv[i]);
-                }
-            }
-            scale(h.K, k);
-            if (o != 1f) scale(h.o, o);
-            h.p = up;
-        }
-        groups.remove(g);
-        return null;
-    }
-
-    /** Turns (x, y, z) by m (rows) into out. */
-    private static void turnInto(float[] m, float x, float y, float z, float[] out) {
-        for (int i = 0; i < 3; i++) out[i] = m[3 * i] * x + m[3 * i + 1] * y + m[3 * i + 2] * z;
-    }
-
-    private static void setConst(Fn3 f, float x, float y, float z) {
-        f.x.constant = round3(x);
-        f.y.constant = round3(y);
-        f.z.constant = round3(z);
-    }
-
-    private static float round3(float v) {
-        return Math.round(v * 1000f) / 1000f;
-    }
-
-    /**
-     * The turn m (rows, = Ry·Rx·Rz as {@link Group7.Pose} makes it) as degrees about x, y and z into out (x within
-     * ±90°; straight up or down: no turn about z).
-     */
-    static void euler(float[] m, float[] out) {
-        double sx = Math.max(-1.0, Math.min(1.0, -m[5]));
-        double x = Math.asin(sx), y, z;
-        if (Math.abs(sx) < 0.99999) {
-            y = Math.atan2(m[2], m[8]);
-            z = Math.atan2(m[3], m[4]);
-        } else {
-            y = Math.atan2(-m[6], m[0]);
-            z = 0;
-        }
-        out[0] = (float) Math.toDegrees(x);
-        out[1] = (float) Math.toDegrees(y);
-        out[2] = (float) Math.toDegrees(z);
-    }
-
-    // ================================================================== 场景页: copies, moves, turns, mirrors, models
-
-    /** Lanes and groups picked together on the 场景 page (all right in one group). */
-    public static final class Items {
-        public final ArrayList<Lane7> lanes = new ArrayList<>();
-        public final ArrayList<Group7> groups = new ArrayList<>();
-
-        public boolean isEmpty() {
-            return lanes.isEmpty() && groups.isEmpty();
-        }
-
-        public int size() {
-            return lanes.size() + groups.size();
-        }
-
-        /** Adds what {@code o} holds. */
-        public void addAll(Items o) {
-            lanes.addAll(o.lanes);
-            groups.addAll(o.groups);
-        }
-    }
-
-    /** @return the group everything in {@code it} is right in (0: the chart), −1 when they are not all in one */
-    public int parentOf(Items it) {
-        int p = Integer.MIN_VALUE;
-        for (Lane7 l : it.lanes) {
-            int q = group(l.g) != null ? l.g : 0;
-            if (p != Integer.MIN_VALUE && q != p) return -1;
-            p = q;
-        }
-        for (Group7 g : it.groups) {
-            int q = parentOf(g.id);
-            if (p != Integer.MIN_VALUE && q != p) return -1;
-            p = q;
-        }
-        return p == Integer.MIN_VALUE ? 0 : p;
-    }
-
-    /**
-     * Copies of {@code it} in the group they are in, with new ids: groups with everything in them, names numbered on
-     * (「柱子 1」 → 「柱子 2」), no keys. @return the copies
-     */
-    public Items duplicate(Items it) {
-        Items out = new Items();
-        for (Lane7 l : it.lanes) out.lanes.add(copyLaneTo(l, l.g));
-        for (Group7 g : it.groups) out.groups.add(copyTree(g, g.p));
-        return out;
-    }
-
-    private Lane7 copyLaneTo(Lane7 l, int g) {
-        Lane7 c = copyLane(l);
-        c.id = nextLaneId();
-        c.g = g;
-        lanes.add(c);
-        String n = names.get(l.id);
-        if (n != null) names.put(c.id, fresh(n, false));
-        return c;
-    }
-
-    private Group7 copyTree(Group7 g, int parent) {
-        Group7 c = g.copy();
-        c.id = nextGroupId();
-        c.p = parent;
-        if (g.name != null) c.name = fresh(g.name, true);
-        groups.add(c);
-        for (Lane7 l : new ArrayList<>(lanes)) if (l.g == g.id) copyLaneTo(l, c.id);
-        for (Group7 h : new ArrayList<>(groups)) if (h.p == g.id && h != c) copyTree(h, c.id);
-        return c;
-    }
-
-    /** @return {@code name} with the next number no other lane (or group) is called: 「柱子 1」 → 「柱子 2」 */
-    String fresh(String name, boolean group) {
-        String stem = name.replaceAll("[0-9]+$", "");
-        if (stem.equals(name) || stem.trim().isEmpty()) stem = name + " ";
-        for (int i = 2; ; i++) {
-            String n = stem + i;
-            if (group ? groupCalled(n) == null : laneCalled(n, null) == null) return n;
-        }
-    }
-
-    /** @return {@code name} if no group is called that yet, else {@link #fresh} */
-    String freeGroupName(String name) {
-        return groupCalled(name) == null ? name : fresh(name, true);
-    }
-
-    private Group7 groupCalled(String name) {
-        for (Group7 g : groups) if (groupLabel(g).equals(name)) return g;
-        return null;
-    }
-
-    /** Moves {@code it} by (x, y, z) in the axes of the group they are in: lanes' origins, groups' centres. */
-    public static void move(Items it, float x, float y, float z) {
-        float[] by = {x, y, z};
-        for (Lane7 l : it.lanes) offset3(l.v.x, l.v.y, l.v.z, by, 1f);
-        for (Group7 g : it.groups) offset3(g.P.x, g.P.y, g.P.z, by, 1f);
-    }
-
-    /** @return why {@code it} cannot be turned ({@link #turn}): something in it moves or turns; null when it can */
-    public String cannotTurn(Items it) {
-        for (Lane7 l : it.lanes) {
-            for (Fn f : new Fn[]{l.v.x, l.v.y, l.v.z, l.u.x, l.u.y, l.u.z, l.n.x, l.n.y, l.n.z, l.R.x, l.R.y, l.R.z}) {
-                if (!f.segs.isEmpty()) return "轨道「" + laneLabel(l.id) + "」在移动或转向（原点、下落向量、法向量或角度有分段），排不了一圈："
-                    + "先选中它按 Ctrl+G 成组，再阵列这个组";
-            }
-        }
-        for (Group7 g : it.groups) {
-            for (Fn f : new Fn[]{g.P.x, g.P.y, g.P.z, g.R.x, g.R.y, g.R.z}) {
-                if (!f.segs.isEmpty()) return "组「" + groupLabel(g) + "」在移动或转（位置或旋转有分段），排不了一圈："
-                    + "先选中它按 Ctrl+G 外面再套一个组，再阵列外面那个";
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Turns {@code it} by m (rows, {@link #turnOf}) about point c, in the axes of the group they are in: lanes'
-     * origins, falls and normals, groups' centres and turns. Only for what {@link #cannotTurn} lets through.
-     */
-    public void turn(Items it, float[] m, float[] c) {
-        float[] a = new float[9], q = new float[3];
-        for (Lane7 l : it.lanes) {
-            plainAxes(l, 0f, a);
-            turnInto(m, l.v.x.constant - c[0], l.v.y.constant - c[1], l.v.z.constant - c[2], q);
-            setConst(l.v, q[0] + c[0], q[1] + c[1], q[2] + c[2]);
-            turnInto(m, l.u.x.constant, l.u.y.constant, l.u.z.constant, q);
-            setConst(l.u, q[0], q[1], q[2]);
-            turnInto(m, -a[6], -a[7], -a[8], q);                        // it faces where it faced: n = −depth
-            setConst(l.n, q[0], q[1], q[2]);
-            turnR(l, m);
-        }
-        float[] both = new float[9];
-        for (Group7 g : it.groups) {
-            turnInto(m, g.P.x.constant - c[0], g.P.y.constant - c[1], g.P.z.constant - c[2], q);
-            setConst(g.P, q[0] + c[0], q[1] + c[1], q[2] + c[2]);
-            float[] r = turnOf(g.R.x.constant, g.R.y.constant, g.R.z.constant);
-            for (int i = 0; i < 3; i++) {
-                for (int j = 0; j < 3; j++) {
-                    both[3 * i + j] = m[3 * i] * r[j] + m[3 * i + 1] * r[3 + j] + m[3 * i + 2] * r[6 + j];
-                }
-            }
-            euler(both, q);
-            setConst(g.R, q[0], q[1], q[2]);
-        }
-    }
-
-    /** @return the turn (rows) of degrees x, y and z as {@link Group7.Pose} makes it: about z, then x, then y */
-    public static float[] turnOf(float x, float y, float z) {
-        Group7 g = new Group7(0);
-        g.R.x.constant = x;
-        g.R.y.constant = y;
-        g.R.z.constant = z;
-        return new Group7.Pose(g, null).at(0f).m.clone();
-    }
-
-    /** Lane l's axes at beat t from its fall u and normal n alone (as {@link Lane7#axes}, without its 角度 R), into a. */
-    static void plainAxes(Lane7 l, float t, float[] a) {
-        boolean f = l.facing();
-        LaneLayout.turn(l.u.x.at(t), l.u.y.at(t), l.u.z.at(t), f ? l.n.x.at(t) : 0f, f ? l.n.y.at(t) : 0f,
-            f ? l.n.z.at(t) : 0f, a);
-    }
-
-    /**
-     * Lane l's 角度 R (fixed, chart 2.2) when its u and n are turned by m about its origin: R becomes m·R·mᵀ, so the
-     * lane ends up turned by m as a whole.
-     */
-    private static void turnR(Lane7 l, float[] m) {
-        if (l.R.x.constant == 0f && l.R.y.constant == 0f && l.R.z.constant == 0f) return;
-        float[] q = new float[3];
-        euler(mul(mul(m, turnOf(l.R.x.constant, l.R.y.constant, l.R.z.constant)), tr(m)), q);
-        setConst(l.R, q[0], q[1], q[2]);
-    }
-
-    /** @return a·b, both 3 × 3 by rows */
-    static float[] mul(float[] a, float[] b) {
-        float[] o = new float[9];
-        for (int i = 0; i < 3; i++) {
-            for (int j = 0; j < 3; j++) {
-                o[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
-            }
-        }
-        return o;
-    }
-
-    /** @return m turned over (its transpose; for a turn, the turn back) */
-    static float[] tr(float[] m) {
-        return new float[]{m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]};
-    }
-
-    /**
-     * 转圈手柄 (Kelvin 2026-11-14「A可以」): angles r (a lane's 角度 R or a group's 旋转, degrees as {@link Group7#R})
-     * turned d degrees more about axis k (0 x, 1 y, 2 z) of the axes it is in, or with {@code own} about its own
-     * turned axes ({@code a}: a lane's axes before R, {@link #plainAxes}; null for a group). Where adding d to one
-     * angle does it (about y, or about the only axis it is turned about), it does that, so one drag can go round more
-     * than once; otherwise the angles nearest r. @return the new angles
-     */
-    static float[] turnBy(float[] r, int k, float d, boolean own, float[] a) {
-        float[] by = turnOf(k == 0 ? d : 0f, k == 1 ? d : 0f, k == 2 ? d : 0f), m0 = turnOf(r[0], r[1], r[2]);
-        float[] want = !own ? mul(by, m0) : a == null ? mul(m0, by) : mul(mul(m0, mul(tr(a), by)), a);
-        for (int c = 0; c < 3; c++) {
-            float[] t = r.clone();
-            t[c] = round3(t[c] + d);
-            float[] got = turnOf(t[0], t[1], t[2]);
-            boolean same = true;
-            for (int i = 0; i < 9 && same; i++) same = Math.abs(got[i] - want[i]) < 1e-4f;
-            if (same) return t;
-        }
-        float[] e1 = new float[3];
-        euler(want, e1);
-        float[] e2 = {180f - e1[0], e1[1] + 180f, e1[2] + 180f};
-        float d1 = 0f, d2 = 0f;
-        for (int i = 0; i < 3; i++) {
-            e1[i] = round3(e1[i] + 360f * Math.round((r[i] - e1[i]) / 360f));
-            e2[i] = round3(e2[i] + 360f * Math.round((r[i] - e2[i]) / 360f));
-            d1 += Math.abs(e1[i] - r[i]);
-            d2 += Math.abs(e2[i] - r[i]);
-        }
-        return d1 <= d2 ? e1 : e2;
-    }
-
-    /** Mirrors {@code it} left ↔ right (x → −x in the axes of the group they are in), everything in its groups too. */
-    public void mirror(Items it) {
-        for (Lane7 l : it.lanes) flip(l);
-        for (Group7 g : it.groups) flipTree(g);
-    }
-
-    private void flipTree(Group7 g) {
-        scale(g.P.x, -1f);
-        scale(g.R.y, -1f);                                              // x → −x: turns about y and z go the other way
-        scale(g.R.z, -1f);
-        for (Lane7 l : lanes) if (l.g == g.id) flip(l);
-        for (Group7 h : groups) if (h.p == g.id) flipTree(h);
-    }
-
-    private static void flip(Lane7 l) {
-        scale(l.v.x, -1f);
-        scale(l.u.x, -1f);
-        scale(l.n.x, -1f);
-        scale(l.R.y, -1f);                                              // 角度 R as a group's turn: y and z go back
-        scale(l.R.z, -1f);
-    }
-
-    /** Moves group g's centre to c (its group's axes) and what is right in it the other way, so nothing moves. */
-    public void recentre(Group7 g, float[] c) {
-        float[] by = {g.P.x.constant - c[0], g.P.y.constant - c[1], g.P.z.constant - c[2]};
-        offset3(g.P.x, g.P.y, g.P.z, by, -1f);
-        for (Lane7 l : lanes) if (l.g == g.id) offset3(l.v.x, l.v.y, l.v.z, by, 1f);
-        for (Group7 h : groups) if (h.p == g.id) offset3(h.P.x, h.P.y, h.P.z, by, 1f);
-    }
-
-    /**
-     * 保存为模型 (Kelvin 2026-11-11 17:32「记得保存建模」): group {@code id} with everything in it (no keys) as a chart
-     * file of its own (format v7), in no group and its centre at 0 at beat {@code t}; lane names go along.
-     */
-    public String modelJson(int id, float t) {
-        Chart7 c = new Chart7();
-        for (Group7 g : groups) {
-            if (!within(g.id, id)) continue;
-            Group7 x = g.copy();
-            if (g.id == id) {
-                x.p = 0;
-                offset3(x.P.x, x.P.y, x.P.z, new float[]{g.P.x.at(t), g.P.y.at(t), g.P.z.at(t)}, -1f);
-            }
-            c.groups.add(x);
-        }
-        LinkedHashMap<String, Object> nm = new LinkedHashMap<>();
-        for (Lane7 l : lanes) {
-            if (!within(l.g, id)) continue;
-            c.lanes.add(copyLane(l));
-            String n = names.get(l.id);
-            if (n != null) nm.put(String.valueOf(l.id), n);
-        }
-        if (!nm.isEmpty()) c.editor.put("laneNames", nm);
-        ByteArrayOutputStream b = new ByteArrayOutputStream(1 << 12);
-        try {
-            ChartFormatV7.write(c, b);
-        } catch (IOException e) {
-            throw new IllegalStateException(e); // a byte stream does not throw
-        }
-        return new String(b.toByteArray(), StandardCharsets.UTF_8);
-    }
-
-    /**
-     * 导入模型: the groups and lanes of model text {@code json} ({@link #modelJson}) added into group {@code parent}
-     * (0: the chart) with new ids, names numbered on when taken. @return what is right in parent from it
-     *
-     * @throws IOException when the text is not a chart file
-     */
-    public Items addModel(String json, int parent) throws IOException {
-        Doc m = of(ChartFormatV7.read(new java.io.ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))), null,
-            null);
-        java.util.HashMap<Integer, Integer> gid = new java.util.HashMap<>();
-        int ng = nextGroupId(), nl = nextLaneId();
-        for (Group7 g : m.groups) gid.put(g.id, ng++);
-        Items top = new Items();
-        for (Group7 g : m.groups) {
-            Integer up = g.p != 0 ? gid.get(g.p) : null;
-            g.id = gid.get(g.id);
-            g.p = up != null ? up : parent;
-            if (up == null) top.groups.add(g);
-            if (g.name != null) g.name = freeGroupName(g.name);
-            groups.add(g);
-        }
-        for (Lane7 l : m.lanes) {
-            String n = m.names.get(l.id);
-            Integer up = l.g != 0 ? gid.get(l.g) : null;
-            l.id = nl++;
-            l.g = up != null ? up : parent;
-            if (up == null) top.lanes.add(l);
-            lanes.add(l);
-            if (n != null) names.put(l.id, laneCalled(n, l) != null ? fresh(n, false) : n);
-        }
-        return top;
-    }
-
-    /** @return the beat volume {@code v} comes in (its size from 0), NaN when it is there from the start */
-    public static float appearBeat(Volume7 v) {
-        Seg s = appearSeg(v.V.x);
-        return s != null && appearSeg(v.V.y) != null && appearSeg(v.V.z) != null ? s.ti : Float.NaN;
-    }
-
-    /** @return the beat volume {@code v} starts to go (its size to 0), NaN when it stays */
-    public static float vanishBeat(Volume7 v) {
-        Seg s = vanishSeg(v.V.x);
-        return s != null && vanishSeg(v.V.y) != null && vanishSeg(v.V.z) != null ? s.ti : Float.NaN;
-    }
-
-    /** Volume {@code v} comes in at {@code beat}, its size growing from 0 over {@code len} beats (0 = at once). */
-    public static void setAppear(Volume7 v, float beat, float len) {
-        for (Fn f : new Fn[] {v.V.x, v.V.y, v.V.z}) setAppear(f, beat, len, 1f, VOL_SIZE);
-    }
-
-    /** Volume {@code v} goes from {@code beat} over {@code len} beats (0 = at once). */
-    public static void setVanish(Volume7 v, float beat, float len) {
-        for (Fn f : new Fn[] {v.V.x, v.V.y, v.V.z}) setVanish(f, beat, len, 1f, VOL_SIZE);
-    }
-
-    /** Volume {@code v} is there from the start. */
-    public static void clearAppear(Volume7 v) {
-        for (Fn f : new Fn[] {v.V.x, v.V.y, v.V.z}) clearAppear(f);
-    }
-
-    /** Volume {@code v} stays. */
-    public static void clearVanish(Volume7 v) {
-        for (Fn f : new Fn[] {v.V.x, v.V.y, v.V.z}) clearVanish(f);
-    }
-
-    /**
-     * @return a new veil ({@code curtain} false) or curtain centred at (x, y, z), there from {@code beat} for
-     *         {@code len} beats
-     */
-    public static Volume7 newVolume(boolean curtain, float x, float y, float z, float beat, float len) {
-        Volume7 v = new Volume7();
-        v.curtain = curtain;
-        v.p.x.constant = x;
-        v.p.y.constant = y;
-        v.p.z.constant = z;
-        setAppear(v, beat, 0f);
-        setVanish(v, beat + len, 0f);
-        return v;
-    }
-
-    // ------------------------------------------------------------------ mirroring
-
-    /** @return the lane whose origin x at {@code beat} is nearest {@code x}, or null without lanes */
-    public Lane7 laneNear(float x, float beat) {
-        Lane7 best = null;
-        float bd = Float.POSITIVE_INFINITY;
-        for (Lane7 l : lanes) {
-            float d = Math.abs(xAt(l, beat) - x);
-            if (d < bd) {
-                bd = d;
-                best = l;
-            }
-        }
-        return best;
-    }
-
-    /** @return the lane left ↔ right of lane {@code id} at {@code beat}: the one nearest −x (itself when none) */
-    public int mirrorLane(int id, float beat) {
-        Lane7 l = lane(id);
-        if (l == null) return id;
-        Lane7 m = laneNear(-xAt(l, beat), beat);
-        return m != null ? m.id : id;
-    }
-
-    /** @return where the last key that goes with lane {@code id} ends, NaN when none does */
-    public float keysEnd(int id) {
-        float b = Float.NaN;
-        for (DKey k : keysOn(id)) if (!(b >= k.end())) b = k.end();
+        for (DNote n : notes) b = Math.max(b, n.end());
+        for (DVeil v : veils) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
+        for (DVeil v : curtains) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
+        for (Seg s : bpms) b = Math.max(b, s.beat);
         return b;
     }
 
     // ================================================================== reading
 
-    /** A new chart: the six default lanes, no keys, the song's tempo. */
+    /** A new chart: 8 lanes −4..−1, 1..4 of width 240, the game's default lines (120 / 1080), camera frame 0. */
     public static Doc blank(String title, String artist, String illustrator, String level, float bpm, float offsetMs) {
         Doc d = new Doc();
         d.title = nz(title);
         d.artist = nz(artist);
         d.illustrator = nz(illustrator);
         d.level = nz(level);
-        d.bpms.add(new Tempo(0f, bpm > 0f ? bpm : 120f));
+        d.bpms.add(new Seg(0f, bpm > 0f ? bpm : 120f));
         d.offsetMs = offsetMs;
-        d.lanes.addAll(Chart7.empty().lanes);
+        for (int id = -4; id <= 4; id++) if (id != 0) d.lanes.add(new DLane(id));
         return d;
     }
 
     /**
-     * @param song  the song's values ({@code song.json}); null = none (120 BPM, no offset)
-     * @return the document of chart {@code c} (taken over, not copied)
+     * Reads the editor-only keys the game's loader skips, so {@link #fromChart} cannot see them:
+     * which note events are relative to the judgement, the flow falls ({@code "flow"}) and the chart's
+     * {@code flowBpmList} / {@code fallBy}. Without a {@code "rel"} key the default fall
+     * ({@link DNote#defaultFall}) is relative (Kelvin 2026-10-13 06:28) and every other event absolute;
+     * a key in the file ({@code true}, or {@code false} for a default fall made absolute) wins. Notes
+     * are matched by type, line, lane and judgement in file order; event lists keep the order the
+     * editor wrote them in (sorted by start).
      */
-    public static Doc of(Chart7 c, SongInfo song, String level) {
-        Doc d = new Doc();
-        d.level = nz(level);
-        if (song != null) {
-            d.title = nz(song.title);
-            d.artist = nz(song.artist);
-            d.illustrator = nz(song.illustrator);
-            d.offsetMs = Float.isFinite(song.offsetMs) ? song.offsetMs : 0f;
-            if (song.bpmList != null) {
-                for (float[] e : song.bpmList) if (e[1] > 0f && Float.isFinite(e[0])) d.bpms.add(new Tempo(e[0], e[1]));
-            }
-            d.sortBpms();
-            if (d.bpms.isEmpty() || d.bpms.get(0).beat > 0f) d.bpms.add(0, new Tempo(0f, song.bpm > 0f ? song.bpm
-                : d.bpms.isEmpty() ? 120f : d.bpms.get(0).bpm));
-        } else {
-            d.bpms.add(new Tempo(0f, 120f));
-        }
-        d.charter = nz(c.charter);
-        d.constant = c.constant != null && !c.constant.trim().isEmpty() ? c.constant.trim() : "1";
-        d.lanes.addAll(c.lanes);
-        for (Key7 k : c.keys) d.keys.add(new DKey(k));
-        d.sortKeys();
-        for (Volume7 v : c.volumes) d.vols.add(new DVol(v));
-        d.groups.addAll(c.groups);
-        copyFn3(c.camera, d.camera);
-        copyFn(c.fov, d.fov);
-        for (float[] r : c.hiddenFullScreen) d.hidden.add(r.clone());
-        if (c.editor != null) {
-            for (Map.Entry<String, Object> e : c.editor.entrySet()) {
-                if ("iterations".equals(e.getKey())) {
-                    if (e.getValue() instanceof Number) d.iterations = ((Number) e.getValue()).intValue();
-                } else if ("laneNames".equals(e.getKey()) && e.getValue() instanceof Map) {
-                    for (Map.Entry<?, ?> n : ((Map<?, ?>) e.getValue()).entrySet()) {
-                        try {
-                            int id = Integer.parseInt(String.valueOf(n.getKey()).trim());
-                            String name = String.valueOf(n.getValue()).trim();
-                            if (!name.isEmpty() && d.lane(id) != null) d.names.put(id, name);
-                        } catch (NumberFormatException ignored) {
-                            // not a lane id
-                        }
-                    }
-                } else {
-                    d.extra.put(e.getKey(), e.getValue());
-                }
-            }
-        }
-        return d;
-    }
-
-    // ================================================================== writing
-
-    /** @return the chart as the game's model: copies of everything, the editor block with names and iterations */
-    /** @return a chart with only this document's song values (title … tempo, offset), for the game's builder */
-    public Chart songChart() {
-        int n = bpms.size();
-        float[] beats = new float[n], vals = new float[n];
-        for (int i = 0; i < n; i++) {
-            beats[i] = bpms.get(i).beat;
-            vals[i] = bpms.get(i).bpm;
-        }
-        return new Chart(title, artist, illustrator, charter, level, constant, n > 0 ? vals[0] : 120f, offsetMs,
-            new ArrayList<>(), JudgementLine.defaults(), new ArrayList<>(), beats, vals);
-    }
-
-    public Chart7 toChart() {
-        Chart7 c = new Chart7();
-        c.charter = charter.isEmpty() ? null : charter;
-        c.constant = constant;
-        for (Lane7 l : lanes) c.lanes.add(copyLane(l));
-        for (DKey k : keys) c.keys.add(copyKey(k.k));
-        for (DVol v : vols) c.volumes.add(copyVol(v.v));
-        for (Group7 g : groups) c.groups.add(g.copy());
-        copyFn3(camera, c.camera);
-        copyFn(fov, c.fov);
-        for (float[] r : hidden) c.hiddenFullScreen.add(r.clone());
-        LinkedHashMap<String, Object> ed = new LinkedHashMap<>();
-        ed.put("iterations", (long) iterations);
-        if (!names.isEmpty()) {
-            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
-            for (Map.Entry<Integer, String> e : names.entrySet()) {
-                if (lane(e.getKey()) != null) m.put(String.valueOf(e.getKey()), e.getValue());
-            }
-            if (!m.isEmpty()) ed.put("laneNames", m);
-        }
-        ed.putAll(extra);
-        c.editor = ed;
-        return c;
-    }
-
-    /** @return the chart file's text (format v7, {@link ChartFormatV7}) */
-    public String toJson() {
-        ByteArrayOutputStream b = new ByteArrayOutputStream(1 << 14);
+    public static void readRelFlags(Doc d, com.badlogic.gdx.files.FileHandle f) {
         try {
-            ChartFormatV7.write(toChart(), b);
-        } catch (IOException e) {
-            throw new IllegalStateException(e); // a byte stream does not throw
+            readRelFlags(d, f.readString("UTF-8"));
+        } catch (Exception ignored) {
         }
-        return new String(b.toByteArray(), StandardCharsets.UTF_8);
     }
 
-    /** @return the song values for {@code song.json} */
-    public SongInfo songInfo() {
-        SongInfo s = new SongInfo();
-        s.title = title;
-        s.artist = artist;
-        s.illustrator = illustrator;
-        s.bpm = bpms.get(0).bpm;
-        if (bpms.size() > 1) {
-            s.bpmList = new ArrayList<>();
-            for (Tempo t : bpms) s.bpmList.add(new float[] {t.beat, t.bpm});
+    /** Reads the editor-only keys from JSON text returned by an assistant. */
+    public static void readRelFlags(Doc d, String text) {
+        for (DNote n : d.notes) for (Ev e : n.move) if (n.defaultFall(e)) e.rel = true;
+        com.badlogic.gdx.utils.JsonValue root, list;
+        try {
+            d.iterations = iterationsIn(text);
+            if (!text.contains("\"rel\"") && !text.contains("\"flow") && !text.contains("\"fallBy\"")) return;
+            root = new com.badlogic.gdx.utils.JsonReader().parse(text);
+            list = root.get("notes");
+        } catch (Exception e) {
+            return;
         }
-        s.hasOffset = offsetMs != 0f;
-        s.offsetMs = offsetMs;
-        return s;
+        // v5 keeps them under "editor", v4 at the top
+        com.badlogic.gdx.utils.JsonValue ed = root.has("editor") ? root.get("editor") : root;
+        d.flowFall = "flow".equals(ed.getString("fallBy", ""));
+        com.badlogic.gdx.utils.JsonValue fl = ed.get("flowBpmList");
+        if (fl != null && fl.isArray()) {
+            for (com.badlogic.gdx.utils.JsonValue v = fl.child; v != null; v = v.next) {
+                float b = v.getFloat("beat", Float.NaN), bpm = v.getFloat("bpm", Float.NaN);
+                if (Float.isFinite(b) && bpm > 0f && bpm < 10000f) d.flows.add(new Seg(b, bpm));
+            }
+            d.sortFlows();
+            if (!d.flows.isEmpty()) d.flows.get(0).beat = 0f;
+        }
+        if (list == null) return;
+        java.util.HashMap<String, java.util.ArrayDeque<DNote>> byKey = new java.util.HashMap<>();
+        for (DNote n : d.notes) {
+            byKey.computeIfAbsent(noteKey(n.type.json, n.line.json, n.inLane() ? d.lanePos(n) : 0f, n.judgement),
+                k -> new java.util.ArrayDeque<>()).add(n);
+        }
+        for (com.badlogic.gdx.utils.JsonValue v = list.child; v != null; v = v.next) {
+            java.util.ArrayDeque<DNote> q = byKey.get(noteKey(v.getString("type", ""), v.getString("line", "lower"),
+                v.getFloat("lane", 0f), v.getFloat("judgement", v.getFloat("beat", Float.NaN))));
+            DNote n = q != null ? relNote(q, v) : null;
+            if (n == null) continue;
+            // v4 names, else v5 (a v5 note without positionEvents falls by default, relative)
+            markRel(v.has("MovementEvents") ? v.get("MovementEvents") : v.get("positionEvents"), n.move);
+            markRel(v.has("RotationEvents") ? v.get("RotationEvents") : v.get("rotationEvents"), n.rot);
+            markRel(v.get("offsetXEvents"), n.offEv);
+            markRel(v.get("orbitXEvents"), n.orbXEv);
+            markRel(v.get("orbitYEvents"), n.orbYEv);
+            markRel(v.get("orbitRadiusEvents"), n.orbRadEv);
+            markRel(v.get("orbitAngleEvents"), n.orbAngEv);
+            markRel(v.has("DisappearEvents") ? v.get("DisappearEvents") : v.get("opacityEvents"), n.alpha);
+            markRel(v.has("HeightEvents") ? v.get("HeightEvents") : v.get("heightEvents"), n.heightEv);
+        }
+        for (DNote n : d.notes) {
+            boolean linked = false;
+            for (Ev e : n.move) linked |= !Float.isNaN(e.flow);
+            if (linked && d.flowFall && n.sustained() && Math.abs(n.height - d.autoHeight(n)) < 1f) n.autoH = n.height;
+        }
     }
+
+    private static final java.util.regex.Pattern ITERATIONS =
+        java.util.regex.Pattern.compile("\"iterations\"\\s*:\\s*(\\d+)");
 
     /** @return the chart text's {@code "iterations"} (0 when it has none) */
     public static int iterationsIn(String json) {
         java.util.regex.Matcher m = ITERATIONS.matcher(json);
-        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+        try {
+            return m.find() ? Integer.parseInt(m.group(1)) : 0;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
     }
-
-    private static final java.util.regex.Pattern ITERATIONS =
-        java.util.regex.Pattern.compile("\"iterations\"\\s*:\\s*(\\d{1,9})");
 
     /** @return the chart file's {@code "iterations"} (0 when it is missing, unreadable or has none) */
     public static int iterationsIn(com.badlogic.gdx.files.FileHandle f) {
@@ -1588,14 +1145,653 @@ public final class Doc {
         }
     }
 
-    /** @return a float as short text: whole numbers without a point */
+    /** @return the doc note that file note {@code v} was read into: in file order, a key on a 浪花 the one nearest its x. */
+    private static DNote relNote(java.util.ArrayDeque<DNote> q, com.badlogic.gdx.utils.JsonValue v) {
+        boolean on = v.has("on");
+        float x = v.getFloat("x", 0f);
+        DNote best = null;
+        float bestD = Float.MAX_VALUE;
+        for (DNote n : q) {
+            if ((n.bound != 0) != on) continue;
+            if (!on) {
+                best = n;
+                break;
+            }
+            float dd = Math.abs(n.seaX - x);
+            if (dd < bestD) {
+                best = n;
+                bestD = dd;
+            }
+        }
+        if (best == null) best = q.peekFirst();
+        if (best != null) q.remove(best);
+        return best;
+    }
+
+    private static String noteKey(String type, String line, float lane, float judgement) {
+        // the lane as written: a DRAG's may be a decimal between two lanes
+        return type + '|' + line + '|' + Math.round(lane * 1000.0) + '|' + Math.round(judgement * 10000.0);
+    }
+
+    private static void markRel(com.badlogic.gdx.utils.JsonValue arr, List<Ev> list) {
+        if (arr == null) return;
+        int i = 0;
+        for (com.badlogic.gdx.utils.JsonValue e = arr.child; e != null && i < list.size(); e = e.next, i++) {
+            com.badlogic.gdx.utils.JsonValue r = e.get("rel");
+            if (r != null && r.isBoolean()) list.get(i).rel = r.asBoolean();
+            float fb = e.getFloat("flow", Float.NaN);
+            if (fb > 0f && fb < 1000f) list.get(i).flow = fb;
+        }
+    }
+
+    /** Copies a chart the game loaded (older files arrive converted to the current format by the game's loader). */
+    public static Doc fromChart(Chart c) {
+        Doc d = new Doc();
+        d.title = nz(c.title());
+        d.artist = nz(c.artist());
+        d.illustrator = nz(c.illustrator());
+        d.charter = nz(c.charter());
+        d.level = nz(c.level());
+        d.constant = c.chartConstant() != null && !c.chartConstant().trim().isEmpty() ? c.chartConstant().trim() : "1";
+        float[] sb = c.bpmListBeats(), sv = c.bpmListValues();
+        if (sb != null && sv != null && sb.length > 0) {
+            for (int i = 0; i < sb.length && i < sv.length; i++) d.bpms.add(new Seg(sb[i], sv[i]));
+        } else {
+            d.bpms.add(new Seg(0f, c.bpm()));
+        }
+        if (d.bpms.size() == 1) d.bpms.get(0).beat = 0f;
+        d.offsetMs = c.offsetMs();
+        d.laneCount = c.laneLimit();
+        for (Lane l : c.lanes()) {
+            if (l.implicit()) continue; // filled in by the loader, never written
+            DLane x = new DLane(l.id());
+            x.width = l.baseWidth();
+            x.opacity = l.baseOpacity();
+            read(l.widthEvents(), x.widthEv);
+            read(l.opacityEvents(), x.opacityEv);
+            if (l.inserted()) {
+                Events e = l.insert();
+                x.insert = new Ev(e.startTime(), e.endTime(), e.initialValue(), x.width, e.exponent());
+            }
+            if (l.deleted()) {
+                Events e = l.deletion();
+                x.delete = new Ev(e.startTime(), e.endTime(), e.initialValue(), e.finalValue(), e.exponent());
+            }
+            d.lanes.add(x);
+        }
+        if (d.lanes.isEmpty()) for (int id = -4; id <= 4; id++) if (id != 0) d.lanes.add(new DLane(id));
+        JudgementLine j = c.lineEvents();
+        d.upper = j.upperBase();
+        d.lower = j.lowerBase();
+        read(j.upperEvents(), d.upperEv);
+        read(j.lowerEvents(), d.lowerEv);
+        d.cameraFrame = j.cameraFrameBase();
+        read(j.cameraFrameEvents(), d.cameraFrameEv);
+        d.laneScale = j.laneScaleBase();
+        read(j.laneScaleEvents(), d.laneScaleEv);
+        read(j.opacityEvents(), d.lineOpacityEv);
+        java.util.IdentityHashMap<Note, DNote> made = new java.util.IdentityHashMap<>();
+        for (Note n : c.notes()) {
+            DNote x = new DNote(n.type(), n.line(), n.laneId(), n.judgement());
+            x.duration = n.type() == NoteType.DRAG ? 0f : n.duration();
+            if (n.between()) x.frac = n.laneFrac();
+            made.put(n, x);
+            x.height = n.height();
+            x.appearance = n.appearance();
+            x.pivotX = n.pivotX();
+            x.pivotY = n.pivotY();
+            x.waveSpeed = n.waveSpeed();
+            x.offsetX = n.offsetX();
+            read(n.movementEvents(), x.move);
+            // a v5 file leaves the default fall out; the editor keeps it as an event, as a v4 file wrote it
+            if (c.sourceFormat() >= 5 && x.move.isEmpty() && n.usesDefaultApproach()) {
+                x.move.add(new Ev(n.judgement() - Note.DEFAULT_APPROACH_BEATS, n.judgement(), SPAWN, 0f, 1f));
+            }
+            read(n.rotationEvents(), x.rot);
+            read(n.offsetXEvents(), x.offEv);
+            if (n.orbit() != null) {
+                x.orbit = true;
+                x.orbitX = n.orbit().x();
+                x.orbitY = n.orbit().y();
+                read(n.orbit().xEvents(), x.orbXEv);
+                read(n.orbit().yEvents(), x.orbYEv);
+                x.orbitRadius = n.orbit().radius();
+                x.orbitAngle = n.orbit().angle();
+                read(n.orbit().radiusEvents(), x.orbRadEv);
+                read(n.orbit().angleEvents(), x.orbAngEv);
+                x.orbitConflict = n.orbit().conflict();
+                x.orbitRigid = n.orbit().rigid();
+            }
+            x.fake = n.markedFake(); // a bound red 浪花 is drawn only either way; keep only what the file marked
+            if (n.spanned()) {
+                x.spanX = n.spanX();
+                x.spanW = n.spanWidth();
+            }
+            read(n.disappearEvents(), x.alpha);
+            read(n.heightEvents(), x.heightEv);
+            for (NoteTrail t : n.trails()) {
+                DTrail y = new DTrail();
+                y.length = t.length();
+                y.density = t.density();
+                y.alpha = t.alpha();
+                y.fade = t.fade();
+                y.level = t.mode() == NoteTrail.Mode.LEVEL;
+                y.from = t.hasFrom() ? t.from() : Float.NaN;
+                y.to = t.hasTo() ? t.to() : Float.NaN;
+                x.trails.add(y);
+            }
+            readGlitches(n.glitches(), x.glitches);
+            readDistortions(n.distortions(), x.distortions);
+            d.notes.add(x);
+        }
+        for (Note n : c.notes()) {                                   // keys bound to a tide: by the tide's uid here
+            DNote key = made.get(n), tide = n.sea() != null ? made.get(n.sea().tide()) : null;
+            if (key == null || tide == null) continue;
+            key.bound = tide.uid;
+            key.seaX = n.x();
+        }
+        for (Veil v : c.veils()) d.veils.add(readVeil(v));
+        for (Veil v : c.curtains()) {
+            DVeil x = readVeil(v);
+            x.blur = v.blur();
+            read(v.blurEvents(), x.blurEv);
+            d.curtains.add(x);
+        }
+        d.sortAll();
+        return d;
+    }
+
+    /** One veil (or curtain) of the game's chart as the editor keeps it. */
+    private static DVeil readVeil(Veil v) {
+        DVeil x = new DVeil();
+        x.polygon = v.shape() == Veil.Shape.POLYGON;
+        x.radius = v.radius();
+        if (x.polygon) x.points = v.points();
+        x.x = v.baseX();
+        x.y = v.baseY();
+        x.rotation = v.baseRotation();
+        x.opacity = v.baseOpacity();
+        x.start = v.hasStart() ? v.startTime() : Float.NaN;
+        x.end = v.hasEnd() ? v.endTime() : Float.NaN;
+        read(v.xEvents(), x.xEv);
+        read(v.yEvents(), x.yEv);
+        read(v.rotationEvents(), x.rotEv);
+        read(v.opacityEvents(), x.opacityEv);
+        readGlitches(v.glitches(), x.glitches);
+        readDistortions(v.distortions(), x.distortions);
+        return x;
+    }
+
+    private static void readGlitches(List<NoteGlitch> src, ArrayList<DGlitch> dst) {
+        for (NoteGlitch q : src) {
+            DGlitch y = new DGlitch();
+            y.from = q.hasFrom() ? q.from() : Float.NaN;
+            y.to = q.hasTo() ? q.to() : Float.NaN;
+            y.intensity = q.intensity();
+            y.intensityEnd = q.intensityEnd() != q.intensity() ? q.intensityEnd() : Float.NaN;
+            y.exponent = q.exponent();
+            y.rate = q.rate();
+            y.split = q.split();
+            y.slice = q.slice();
+            y.flicker = q.flicker();
+            dst.add(y);
+        }
+    }
+
+    private static void readDistortions(List<NoteDistortion> src, ArrayList<DDist> dst) {
+        for (NoteDistortion q : src) {
+            DDist y = new DDist();
+            y.from = q.hasFrom() ? q.from() : Float.NaN;
+            y.to = q.hasTo() ? q.to() : Float.NaN;
+            y.intensity = q.intensity();
+            y.intensityEnd = q.intensityEnd() != q.intensity() ? q.intensityEnd() : Float.NaN;
+            y.exponent = q.exponent();
+            dst.add(y);
+        }
+    }
+
+    private static void read(List<Events> src, ArrayList<Ev> dst) {
+        if (src == null) return;
+        for (Events e : src) {
+            dst.add(new Ev(e.startTime(), e.endTime(), e.initialValue(), e.finalValue(), e.exponent()));
+        }
+    }
+
+    // ================================================================== writing
+
+    /**
+     * The format of {@link #toJson()}: the editor's own text (undo, autosaves, the preview) stays v4, which the
+     * game still reads; saving turns it into v5 ({@link Library#writeChart}, Kelvin 2026-10-27).
+     */
+    public static final int TEXT_FORMAT = 4;
+
+    /** @return the chart as v4 text ({@link #TEXT_FORMAT}, CHART_FORMAT_v4 §11). */
+    public String toJson() {
+        return toJson(Float.NaN);
+    }
+
+    /**
+     * @param sentinelBeat when finite, adds an invisible mine at that beat (preview only: it keeps
+     *                     the preview engine running past the last real note)
+     */
+    public String toJson(float sentinelBeat) {
+        sortAll();
+        StringBuilder b = new StringBuilder(64 + notes.size() * 220);
+        b.append("{\n");
+        b.append("  \"formatVersion\": ").append(TEXT_FORMAT).append(",\n");
+        b.append("  \"iterations\": ").append(iterations).append(",\n");
+        kv(b, "title", title);
+        kv(b, "artist", artist);
+        kv(b, "illustrator", illustrator);
+        kv(b, "charter", charter);
+        kv(b, "level", level);
+        b.append("  \"chartConstant\": ");
+        try {
+            float cc = Float.parseFloat(constant.trim());
+            b.append(Float.isFinite(cc) ? num(cc) : str(constant));
+        } catch (NumberFormatException e) {
+            b.append(str(constant));
+        }
+        b.append(",\n");
+        b.append("  \"bpm\": ").append(num(bpms.get(0).bpm)).append(",\n");
+        if (bpms.size() >= 2) {
+            b.append("  \"bpmList\": [");
+            for (int i = 0; i < bpms.size(); i++) {
+                if (i > 0) b.append(", ");
+                b.append("{ \"beat\": ").append(num(bpms.get(i).beat)).append(", \"bpm\": ")
+                    .append(num(bpms.get(i).bpm)).append(" }");
+            }
+            b.append("],\n");
+        }
+        if (flowFall) b.append("  \"fallBy\": \"flow\",\n");
+        if (!flows.isEmpty()) {
+            b.append("  \"flowBpmList\": [");
+            for (int i = 0; i < flows.size(); i++) {
+                if (i > 0) b.append(", ");
+                b.append("{ \"beat\": ").append(num(flows.get(i).beat)).append(", \"bpm\": ")
+                    .append(num(flows.get(i).bpm)).append(" }");
+            }
+            b.append("],\n");
+        }
+        if (offsetMs != 0f && Float.isFinite(offsetMs)) b.append("  \"offsetMs\": ")
+            .append(num(offsetMs)).append(",\n");
+        if (laneCount > 0) b.append("  \"laneCount\": ").append(laneCount).append(",\n");
+        b.append("  \"lanes\": [\n");
+        for (int i = 0; i < lanes.size(); i++) {
+            DLane l = lanes.get(i);
+            b.append("    { \"id\": ").append(l.id).append(", \"width\": ").append(num(l.width))
+                .append(", \"opacity\": ").append(num(l.opacity));
+            b.append(", \"widthEvents\": ");
+            events(b, l.widthEv, "Width");
+            b.append(", \"opacityEvents\": ");
+            events(b, l.opacityEv, "Opacity");
+            if (l.insert != null) {
+                // all five keys, the final width being the lane's width (ChartMapper.write does the same)
+                b.append(", \"insert\": { \"startTime\": ").append(num(l.insert.start)).append(", \"endTime\": ")
+                    .append(num(l.insert.end)).append(", \"initial\": ").append(num(l.insert.from))
+                    .append(", \"final\": ").append(num(l.width)).append(", \"exponent\": ")
+                    .append(num(l.insert.exp)).append(" }");
+            }
+            if (l.delete != null) {
+                // all five keys, like ChartMapper.write (§3.7)
+                b.append(", \"delete\": { \"startTime\": ").append(num(l.delete.start)).append(", \"endTime\": ")
+                    .append(num(l.delete.end)).append(", \"initial\": ").append(num(l.delete.from))
+                    .append(", \"final\": ").append(num(l.delete.to)).append(", \"exponent\": ")
+                    .append(num(l.delete.exp)).append(" }");
+            }
+            b.append(i + 1 < lanes.size() ? " },\n" : " }\n");
+        }
+        b.append("  ],\n");
+        b.append("  \"notes\": [\n");
+        boolean first = true;
+        java.util.HashMap<Integer, Integer> binds = bindIds();
+        for (DNote n : notes) {
+            if (!first) b.append(",\n");
+            first = false;
+            note(b, n, binds);
+        }
+        if (Float.isFinite(sentinelBeat) && !lanes.isEmpty()) {
+            if (!first) b.append(",\n");
+            b.append("    { \"type\": \"mine\", \"line\": \"lower\", \"lane\": ").append(lanes.get(0).id)
+                .append(", \"judgement\": ").append(num(sentinelBeat)).append(", \"appearance\": ")
+                .append(num(sentinelBeat)).append(" }");
+        }
+        b.append("\n  ],\n");
+        b.append("  \"LineEvents\": {\n");
+        b.append("    \"upperJudgementLine\": ").append(num(upper)).append(", \"lowerJudgementLine\": ")
+            .append(num(lower)).append(",\n");
+        b.append("    \"upperEvents\": ");
+        events(b, upperEv, "JudgementUp");
+        b.append(",\n    \"lowerEvents\": ");
+        events(b, lowerEv, "JudgementDown");
+        if (laneScale != 1f || !laneScaleEv.isEmpty()) {
+            b.append(",\n    \"laneScale\": ").append(num(laneScale)).append(",\n    \"laneScaleEvents\": ");
+            events(b, laneScaleEv, "LaneScale");
+        }
+        if (cameraFrame != 0f || !cameraFrameEv.isEmpty()) {
+            b.append(",\n    \"cameraFrame\": ").append(num(cameraFrame)).append(",\n    \"cameraFrameEvents\": ");
+            events(b, cameraFrameEv, "CameraFrame");
+        }
+        if (!lineOpacityEv.isEmpty()) {
+            b.append(",\n    \"opacityEvents\": ");
+            events(b, lineOpacityEv, "Opacity");
+        }
+        b.append("\n  }");
+        // only when there are some, after LineEvents (ChartMapper.write does the same)
+        if (!veils.isEmpty()) {
+            b.append(",\n  \"veils\": [\n");
+            for (int i = 0; i < veils.size(); i++) {
+                veil(b, veils.get(i));
+                b.append(i + 1 < veils.size() ? ",\n" : "\n");
+            }
+            b.append("  ]");
+        }
+        if (!curtains.isEmpty()) {
+            b.append(",\n  \"curtains\": [\n");
+            for (int i = 0; i < curtains.size(); i++) {
+                curtain(b, curtains.get(i));
+                b.append(i + 1 < curtains.size() ? ",\n" : "\n");
+            }
+            b.append("  ]");
+        }
+        b.append("\n}\n");
+        return b.toString();
+    }
+
+    /** §11.12: the shape, radius or points, the centre; angle, opacity, times and events only when used. */
+    /** A curtain: a veil's keys, then its blur when not the default and its blur events when it has some. */
+    private static void curtain(StringBuilder b, DVeil v) {
+        veil(b, v);
+        b.setLength(b.length() - 2); // reopen the object veil() closed with " }"
+        if (v.blur != Veil.DEFAULT_BLUR) b.append(", \"blur\": ").append(num(v.blur));
+        if (!v.blurEv.isEmpty()) events(b.append(", \"blurEvents\": "), v.blurEv, null);
+        b.append(" }");
+    }
+
+    private static void veil(StringBuilder b, DVeil v) {
+        b.append("    { \"shape\": \"").append((v.polygon ? Veil.Shape.POLYGON : Veil.Shape.CIRCLE).json)
+            .append('"');
+        if (v.polygon) {
+            b.append(", \"points\": [");
+            for (int i = 0; i < v.pointCount(); i++) {
+                b.append(i > 0 ? ", [" : "[").append(num(v.points[2 * i])).append(", ")
+                    .append(num(v.points[2 * i + 1])).append(']');
+            }
+            b.append(']');
+        } else {
+            b.append(", \"radius\": ").append(num(v.radius));
+        }
+        b.append(", \"x\": ").append(num(v.x)).append(", \"y\": ").append(num(v.y));
+        if (v.rotation != 0f) b.append(", \"rotation\": ").append(num(v.rotation));
+        if (v.opacity != 1f) b.append(", \"opacity\": ").append(num(v.opacity));
+        if (Float.isFinite(v.start)) b.append(", \"startTime\": ").append(num(v.start));
+        if (Float.isFinite(v.end)) b.append(", \"endTime\": ").append(num(v.end));
+        // the centre's events have no type of their own (the game writes none either)
+        if (!v.xEv.isEmpty()) events(b.append(", \"xEvents\": "), v.xEv, null);
+        if (!v.yEv.isEmpty()) events(b.append(", \"yEvents\": "), v.yEv, null);
+        if (!v.rotEv.isEmpty()) events(b.append(", \"rotationEvents\": "), v.rotEv, "Rotation");
+        if (!v.opacityEv.isEmpty()) events(b.append(", \"opacityEvents\": "), v.opacityEv, "Opacity");
+        glitches(b, v.glitches);
+        distortions(b, v.distortions);
+        b.append(" }");
+    }
+
+    /**
+     * @return the lane a note is written with: its lane id, or for a key between two lanes ({@link DNote#frac}) the
+     *         decimal between that lane's id and the next one's (2.5 = the border of lanes 2 and 3; with lanes −1
+     *         and 1 and no lane 0, 0 is the centre line), as the game reads it
+     */
+    public float lanePos(DNote n) {
+        int i = laneIndex(n.lane);
+        if (!betweenable(n.type) || n.frac <= 0f || i < 0 || i + 1 >= lanes.size()) return n.lane;
+        // to 4 decimals, so −1 + 0.3 × 2 writes −0.4, not −0.39999998
+        return Math.round((n.lane + Math.min(1f, n.frac) * (lanes.get(i + 1).id - n.lane)) * 1e4f) / 1e4f;
+    }
+
+    /** @return true for the types that can be bound to a 浪花 (水滴, 水流, Drag). */
+    public static boolean bindable(NoteType t) {
+        return t == NoteType.TAP || t == NoteType.HOLD || t == NoteType.DRAG;
+    }
+
+    /**
+     * @return true for the types that can lie between two lanes ({@link DNote#frac}): 水滴, 水流, Drag and, since
+     *         Kelvin 2026-12-04 「水雷和轨道水雷现在也改为无轨，允许放置在分数轨道上」, 水雷 and 轨道水雷
+     */
+    public static boolean betweenable(NoteType t) {
+        return bindable(t) || t == NoteType.MINE;
+    }
+
+    /** @return the 浪花 / 潮汐 a key is bound to ({@link DNote#bound}), null for a key in a lane or a tide that is gone */
+    public DNote tideOf(DNote n) {
+        DNote t = n.bound != 0 && bindable(n.type) ? byUid(n.bound) : null;
+        return t != null && carrier(t.type) ? t : null;
+    }
+
+    /** @return the keys bound to tide {@code t}, in note order */
+    public ArrayList<DNote> boundTo(DNote t) {
+        ArrayList<DNote> out = new ArrayList<>();
+        for (DNote n : notes) if (n.bound == t.uid && bindable(n.type)) out.add(n);
+        return out;
+    }
+
+    /** Takes a key off its tide: back into the lane under its x. */
+    public void unbind(DNote n) {
+        if (n.bound == 0) return;
+        n.bound = 0;
+        n.frac = 0f;
+        if (lanes.isEmpty()) return;
+        int i = (int) Math.floor((n.seaX + 960f) / 1920f * lanes.size());
+        n.lane = lanes.get(Math.max(0, Math.min(lanes.size() - 1, i))).id;
+    }
+
+    /** Unbinds every key whose tide is gone or is no 浪花 any more, or that is itself no 水滴, 水流 or Drag. */
+    /**
+     * @return true for the types keys can be bound to: a 浪花 / 潮汐, and the red ones (浪花水雷 / 潮汐水雷), which
+     *         with keys bound are no mines but lines whose keys are judged strictly (Kelvin 2026-11-28:
+     *         「红色浪花是强制严判判定线」)
+     */
+    public static boolean carrier(NoteType t) {
+        return t == NoteType.UNIVERSAL || t == NoteType.TIDE_MINE;
+    }
+
+    public void cleanBindings() {
+        java.util.HashSet<Integer> tides = null;
+        for (DNote n : notes) {
+            if (n.bound == 0) continue;
+            if (tides == null) {
+                tides = new java.util.HashSet<>();
+                for (DNote t : notes) if (carrier(t.type)) tides.add(t.uid);
+            }
+            if (!bindable(n.type) || !tides.contains(n.bound)) unbind(n);
+        }
+    }
+
+    /**
+     * @return the binding ids of this text: for each 浪花 that keys are bound to, its uid → 1, 2, … in note order (the
+     *         file's {@code "bind"} on the tide and {@code "on"} on its keys)
+     */
+    private java.util.HashMap<Integer, Integer> bindIds() {
+        java.util.HashMap<Integer, Integer> ids = new java.util.HashMap<>();
+        java.util.HashSet<Integer> used = null;
+        for (DNote n : notes) {
+            if (n.bound == 0 || !bindable(n.type)) continue;
+            if (used == null) used = new java.util.HashSet<>();
+            used.add(n.bound);
+        }
+        if (used == null) return ids;
+        for (DNote n : notes) {
+            if (carrier(n.type) && used.contains(n.uid)) ids.put(n.uid, ids.size() + 1);
+        }
+        return ids;
+    }
+
+    private void note(StringBuilder b, DNote n, java.util.HashMap<Integer, Integer> binds) {
+        b.append("    { \"type\": \"").append(n.type.json).append("\", \"line\": \"").append(n.line.json).append('"');
+        Integer on = n.bound != 0 && bindable(n.type) ? binds.get(n.bound) : null;
+        Integer own = carrier(n.type) ? binds.get(n.uid) : null;
+        if (on != null) b.append(", \"x\": ").append(num(n.seaX)).append(", \"on\": ").append(on);
+        else if (n.type.inLane()) b.append(", \"lane\": ").append(num(lanePos(n)));
+        if (own != null) b.append(", \"bind\": ").append(own);
+        if (n.canSpan() && n.spanW > 0f) b.append(", \"x\": ").append(num(n.spanX)).append(", \"width\": ")
+            .append(num(n.spanW));
+        b.append(", \"judgement\": ").append(num(n.judgement));
+        boolean sus = n.sustained();
+        if (sus) {
+            float dur = n.duration > 0f ? n.duration : 0.25f;
+            b.append(", \"duration\": ").append(num(dur));
+            b.append(", \"height\": ").append(num(Math.max(0f, n.height)));
+        }
+        b.append(", \"appearance\": ").append(num(appearanceOf(n)));
+        // two finite numbers, only when not the origin (ChartMapper.write does the same)
+        if (n.pivotX != 0f || n.pivotY != 0f) b.append(", \"pivot\": [").append(num(n.pivotX)).append(", ")
+            .append(num(n.pivotY)).append(']');
+        // only on a TIDE, a TIDE STREAM or their mines and only when moving (ChartFormatV5 does the same)
+        if (!n.inLane() && n.waveSpeed != 0f) b.append(", \"waveSpeed\": ").append(num(n.waveSpeed));
+        if (n.slides() && n.offsetX != 0f) b.append(", \"offsetX\": ").append(num(n.offsetX));
+        b.append(", \"MovementEvents\": ");
+        events(b, n.move, "Movement", n);
+        b.append(", \"RotationEvents\": ");
+        events(b, n.rot, "Rotation");
+        if (n.slides() && !n.offEv.isEmpty()) {
+            b.append(", \"offsetXEvents\": ");
+            events(b, n.offEv, "OffsetX");
+        }
+        // the orbit replaces the pivot; its moves only with it (ChartFormatV5 does the same)
+        if (n.inLane() && n.orbit) {
+            b.append(", \"orbit\": [").append(num(n.orbitX)).append(", ").append(num(n.orbitY)).append(']');
+            if (!n.orbXEv.isEmpty()) events(b.append(", \"orbitXEvents\": "), n.orbXEv, "OrbitX");
+            if (!n.orbYEv.isEmpty()) events(b.append(", \"orbitYEvents\": "), n.orbYEv, "OrbitY");
+            if (!Float.isNaN(n.orbitRadius)) b.append(", \"orbitRadius\": ").append(num(n.orbitRadius));
+            if (!n.orbRadEv.isEmpty()) events(b.append(", \"orbitRadiusEvents\": "), n.orbRadEv, "OrbitRadius");
+            if (!Float.isNaN(n.orbitAngle)) b.append(", \"orbitAngle\": ").append(num(n.orbitAngle));
+            if (!n.orbAngEv.isEmpty()) events(b.append(", \"orbitAngleEvents\": "), n.orbAngEv, "OrbitAngle");
+            if (n.orbitConflict != NoteOrbit.CONFLICT_UNSET) b.append(", \"orbitConflict\": \"")
+                .append(n.orbitConflict == NoteOrbit.CONFLICT_ORBIT ? "orbit" : "move").append('"');
+            if (n.orbitRigid) b.append(", \"orbitRigid\": true");
+        }
+        if (n.fake && n.canFake()) b.append(", \"fake\": true");
+        b.append(", \"DisappearEvents\": ");
+        events(b, n.alpha, "Opacity");
+        if (sus && !n.heightEv.isEmpty()) {
+            b.append(", \"HeightEvents\": ");
+            events(b, n.heightEv, "Height");
+        }
+        // one segment is written as an object, several as an array (ChartMapper.write does the same)
+        ArrayList<DTrail> tr = new ArrayList<>();
+        for (DTrail t : n.trails) if (NoteTrail.copyCount(t.length, t.density) > 0) tr.add(t);
+        if (!tr.isEmpty()) {
+            b.append(", \"trail\": ").append(tr.size() > 1 ? "[ " : "");
+            for (int i = 0; i < tr.size(); i++) {
+                DTrail t = tr.get(i);
+                b.append(i > 0 ? ", " : "").append("{ \"length\": ").append(num(t.length)).append(", \"density\": ")
+                    .append(num(t.density)).append(", \"alpha\": ").append(num(t.alpha)).append(", \"fade\": ")
+                    .append(num(t.fade)).append(", \"mode\": \"").append(t.level ? "level" : "path").append('"');
+                if (Float.isFinite(t.from)) b.append(", \"from\": ").append(num(t.from));
+                if (Float.isFinite(t.to)) b.append(", \"to\": ").append(num(t.to));
+                b.append(" }");
+            }
+            b.append(tr.size() > 1 ? " ]" : "");
+        }
+        glitches(b, n.glitches);
+        distortions(b, n.distortions);
+        b.append(" }");
+    }
+
+    /** Glitch segments: none, one object or an array, sorted by start like the game keeps them (§6.9). */
+    private static void glitches(StringBuilder b, List<DGlitch> list) {
+        if (list.isEmpty()) return;
+        ArrayList<DGlitch> gl = new ArrayList<>(list);
+        gl.sort((p, q) -> Float.compare(fromKey(p.from), fromKey(q.from)));
+        b.append(", \"glitch\": ").append(gl.size() > 1 ? "[ " : "");
+        for (int i = 0; i < gl.size(); i++) {
+            DGlitch x = gl.get(i);
+            b.append(i > 0 ? ", { " : "{ ");
+            segHead(b, x.from, x.to, x.intensity, x.intensityEnd, x.exponent);
+            b.append(", \"rate\": ").append(num(x.rate)).append(", \"split\": ").append(num(x.split))
+                .append(", \"slice\": ").append(num(x.slice)).append(", \"flicker\": ")
+                .append(num(x.flicker)).append(" }");
+        }
+        b.append(gl.size() > 1 ? " ]" : "");
+    }
+
+    /** Distortion segments, written like glitches (§6.11). */
+    private static void distortions(StringBuilder b, List<DDist> list) {
+        if (list.isEmpty()) return;
+        ArrayList<DDist> dl = new ArrayList<>(list);
+        dl.sort((p, q) -> Float.compare(fromKey(p.from), fromKey(q.from)));
+        b.append(", \"distortion\": ").append(dl.size() > 1 ? "[ " : "");
+        for (int i = 0; i < dl.size(); i++) {
+            DDist x = dl.get(i);
+            b.append(i > 0 ? ", { " : "{ ");
+            segHead(b, x.from, x.to, x.intensity, x.intensityEnd, x.exponent);
+            b.append(" }");
+        }
+        b.append(dl.size() > 1 ? " ]" : "");
+    }
+
+    /** The keys glitch and distortion segments share: from / to only when bounded, the ramp only when used. */
+    private static void segHead(StringBuilder b, float from, float to, float i0, float i1, float exp) {
+        if (Float.isFinite(from)) b.append("\"from\": ").append(num(from)).append(", ");
+        if (Float.isFinite(to)) b.append("\"to\": ").append(num(to)).append(", ");
+        b.append("\"intensity\": ").append(num(i0));
+        if (!Float.isNaN(i1) && i1 != i0) b.append(", \"intensityEnd\": ").append(num(i1));
+        if (exp != 1f) b.append(", \"exponent\": ").append(num(exp));
+    }
+
+    /** @return the sort key of a segment start: unbounded (NaN) first. */
+    static float fromKey(float from) {
+        return Float.isNaN(from) ? Float.NEGATIVE_INFINITY : from;
+    }
+
+    /** §11.4: the earliest event start; a note without events keeps what it had (§9 no-approach notes). */
+    private static float appearanceOf(DNote n) {
+        float a = Float.POSITIVE_INFINITY;
+        for (Ev e : n.move) a = Math.min(a, e.start);
+        for (Ev e : n.rot) a = Math.min(a, e.start);
+        for (Ev e : n.alpha) a = Math.min(a, e.start);
+        if (a != Float.POSITIVE_INFINITY && !n.move.isEmpty()) return a;
+        if (Float.isFinite(n.appearance)) return n.appearance;
+        return a != Float.POSITIVE_INFINITY ? Math.min(a, n.judgement - Note.DEFAULT_APPROACH_BEATS)
+            : n.judgement - Note.DEFAULT_APPROACH_BEATS;
+    }
+
+    private static void events(StringBuilder b, List<Ev> list, String type) {
+        events(b, list, type, null);
+    }
+
+    /** Writes an event list; {@code fallOf} (movement only) marks its absolute default falls {@code "rel": false}. */
+    private static void events(StringBuilder b, List<Ev> list, String type, DNote fallOf) {
+        if (list.isEmpty()) {
+            b.append("[]");
+            return;
+        }
+        b.append('[');
+        for (int i = 0; i < list.size(); i++) {
+            Ev e = list.get(i);
+            if (i > 0) b.append(", ");
+            b.append(type != null ? "{ \"type\": \"" + type + "\", " : "{ ").append("\"startTime\": ")
+                .append(num(e.start)).append(", \"endTime\": ").append(num(e.end))
+                .append(", \"initial\": ").append(num(e.from)).append(", \"final\": ").append(num(e.to))
+                .append(", \"exponent\": ").append(num(e.exp));
+            if (e.rel) b.append(", \"rel\": true");
+            else if (fallOf != null && fallOf.defaultFall(e)) b.append(", \"rel\": false");
+            if (Float.isFinite(e.flow)) b.append(", \"flow\": ").append(num(e.flow));
+            b.append(" }");
+        }
+        b.append(']');
+    }
+
+    private static void kv(StringBuilder b, String key, String value) {
+        b.append("  \"").append(key).append("\": ").append(str(value)).append(",\n");
+    }
+
+    /** @return a finite float as short JSON text that reads back to the same float. */
     public static String num(float f) {
         if (!Float.isFinite(f)) f = 0f;
         if (f == Math.rint(f) && Math.abs(f) < 1e9f) return Long.toString((long) f);
         return Float.toString(f);
     }
 
-    /** @return {@code s} as a JSON string literal */
     public static String str(String s) {
         StringBuilder b = new StringBuilder(s.length() + 2).append('"');
         for (int i = 0; i < s.length(); i++) {
@@ -1614,8 +1810,18 @@ public final class Doc {
         return b.append('"').toString();
     }
 
+    static void copyAll(List<Ev> src, List<Ev> dst) {
+        for (Ev e : src) dst.add(e.copy());
+    }
+
+    private static void shiftAll(List<Ev> list, float db) {
+        for (Ev e : list) {
+            e.start += db;
+            e.end += db;
+        }
+    }
+
     private static String nz(String s) {
         return s != null ? s : "";
     }
-
 }

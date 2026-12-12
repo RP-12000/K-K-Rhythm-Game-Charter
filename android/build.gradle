@@ -52,12 +52,19 @@ android {
     // 35, not 36: Android 16 ignores the landscape lock on tablets for apps that target 36
     targetSdkVersion 35
     versionCode 1
-    versionName "$projectVersion"
+    versionName "1.0.0"
   }
   compileOptions {
     sourceCompatibility "11"
     targetCompatibility "11"
     coreLibraryDesugaringEnabled = true
+  }
+  buildTypes {
+    // Performance build: retain the debug signing key for easy installation, but turn off debugger overhead.
+    perf {
+      initWith debug
+      debuggable false
+    }
   }
 }
 

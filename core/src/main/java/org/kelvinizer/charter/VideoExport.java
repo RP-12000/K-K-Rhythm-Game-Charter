@@ -52,7 +52,8 @@ import java.util.concurrent.BlockingQueue;
  * game's start countdown through the run to its end banner, with the music and autoplay's hit sounds mixed as the
  * game mixes them (its default volumes, its soft knee). {@link #step} draws a few frames at a time into a frame buffer
  * on the GL thread; a worker hands them to ffmpeg, which encodes H.264 and AAC. The music is decoded as the editor's
- * waveform decodes it, so its time 0 is the chart's.
+ * waveform decodes it, so its time 0 is the chart's. Under the picture is what the editor's preview has there: the
+ * song's blurred jacket, dimmed ({@link #backdrop}).
  */
 final class VideoExport {
     static final int FPS = 60;
@@ -93,6 +94,10 @@ final class VideoExport {
     private volatile String error;
     /** ffmpeg's last lines (what went wrong). */
     private final StringBuilder log = new StringBuilder();
+    /** The blurred jacket under the picture (null = none), its tint, its opacity and the dim over it. */
+    private Texture art;
+    private final Color artTint = new Color(Color.WHITE);
+    private float artAlpha, dim;
 
     /** Clips the corner HUD to a rectangle of the world on the frame buffer. */
     private final CharterPreview.Clip clip = new CharterPreview.Clip() {
@@ -138,6 +143,17 @@ final class VideoExport {
         this.musicMs = musicMs;
     }
 
+    /**
+     * What lies under the picture, as under the editor's preview: the song's blurred jacket {@code art} (null = none)
+     * tinted {@code tint} at {@code opacity}, then darkened by {@code dim} (0–1).
+     */
+    void backdrop(Texture art, Color tint, float opacity, float dim) {
+        this.art = art;
+        artTint.set(tint);
+        artAlpha = opacity;
+        this.dim = dim;
+    }
+
     /** @return the video's width for the game's screen {@code w × h}: its shape, {@link #HEIGHT} high, even */
     static int width(int w, int h) {
         return Math.round(HEIGHT * (float) w / h * 0.5f) * 2;
@@ -154,7 +170,11 @@ final class VideoExport {
         return f;
     }
 
-    /** @return ffmpeg: {@code -Dkk.ffmpeg}, beside the editor, on the PATH or where winget puts it; null when none */
+    /**
+     * @return ffmpeg: {@code -Dkk.ffmpeg}, beside the editor, on the PATH, where winget puts it, or under Program Files'
+     *         FFmpeg ({@code bin}, or {@code Providers\<name>\bin} as the FFmpeg installer for Audacity puts it, Kelvin
+     *         2026-12-04: 「我应该装过ffmpeg了」); null when none
+     */
     static File ffmpeg() {
         String exe = File.separatorChar == '\\' ? "ffmpeg.exe" : "ffmpeg";
         List<File> c = new ArrayList<>();
@@ -173,6 +193,14 @@ final class VideoExport {
                 File[] in = d.listFiles(File::isDirectory);
                 if (in != null) for (File e : in) c.add(new File(new File(e, "bin"), exe));
             }
+        }
+        for (String env : new String[]{"ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"}) {
+            String pf = System.getenv(env);
+            if (pf == null || pf.isEmpty()) continue;
+            File root = new File(pf, "FFmpeg");
+            c.add(new File(new File(root, "bin"), exe));
+            File[] pv = new File(root, "Providers").listFiles(File::isDirectory);
+            if (pv != null) for (File d : pv) c.add(new File(new File(d, "bin"), exe));
         }
         for (File f : c) if (f.isFile()) return f;
         return null;
@@ -210,10 +238,6 @@ final class VideoExport {
         pv.setChart(chart);
         pv.setLive(true, diff);
         pv.setScreen(screenW, screenH);
-        pv.setAreas(false);
-        pv.orbit(0f, 0f);
-        pv.zoom(1f);
-        pv.pan(0f, 0f, 0f);
         pv.seek(0.0, 0f, false);                                    // a fresh run: the engine's lead-in
         leadMs = pv.leadInMs();
         double endMs = Math.max(pv.endMs(), musicMs);
@@ -236,7 +260,8 @@ final class VideoExport {
         pv.seek(v < PREROLL_SEC ? leadMs : leadMs + (v - PREROLL_SEC) * 1000.0, 1f / FPS, true);
         fbo.begin();
         Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
-        Gdx.gl.glClearColor(bg.r, bg.g, bg.b, 1f);
+        float lit = 1f - dim;
+        Gdx.gl.glClearColor(bg.r * lit, bg.g * lit, bg.b * lit, 1f);
         Gdx.gl.glClear(GL20.GL_COLOR_BUFFER_BIT | GL20.GL_DEPTH_BUFFER_BIT);
         cam.setToOrtho(false, pv.worldW(), pv.worldH());
         cam.position.set(Field.CX, Field.WORLD_CY, 0f);
@@ -244,6 +269,15 @@ final class VideoExport {
         batch.setProjectionMatrix(cam.combined);
         batch.setColor(Color.WHITE);
         batch.begin();
+        if (art != null) {                                          // covers the frame, cropped to its shape
+            float ta = (float) art.getWidth() / art.getHeight(), pa = pv.worldW() / pv.worldH(), cu = 0f, cv = 0f;
+            if (ta > pa) cu = (1f - pa / ta) * 0.5f;
+            else cv = (1f - ta / pa) * 0.5f;
+            batch.setColor(artTint.r * lit, artTint.g * lit, artTint.b * lit, artAlpha);
+            batch.draw(art, Field.CX - pv.worldW() * 0.5f, Field.WORLD_CY - pv.worldH() * 0.5f, pv.worldW(),
+                pv.worldH(), cu, 1f - cv, 1f - cu, cv);
+            batch.setColor(Color.WHITE);
+        }
         pv.draw(batch, 1f);
         pv.drawRun(batch, v);
         pv.drawCorners(batch, clip);

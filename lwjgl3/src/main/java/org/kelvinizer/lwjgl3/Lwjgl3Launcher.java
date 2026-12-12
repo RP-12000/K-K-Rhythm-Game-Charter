@@ -20,7 +20,7 @@ public class Lwjgl3Launcher {
         String test = System.getProperty("kk.autotest");
         CharterApp app = new CharterApp(new DesktopPlatform(), test);
         Lwjgl3ApplicationConfiguration c = new Lwjgl3ApplicationConfiguration();
-        c.setTitle("K & K Charter " + CharterApp.VERSION);            // the editor's version
+        c.setTitle("K & K Charter");
         c.useVsync(true);
         c.setForegroundFPS(Lwjgl3ApplicationConfiguration.getDisplayMode().refreshRate + 1);
         if (test != null) {
