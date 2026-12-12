@@ -47,29 +47,99 @@ final class EditorScreen implements CharterApp.View {
      * from (92, 68) where the 16 : 9 preview started; the inspector takes the width the narrower frame frees.
      * On a tablet it is 744 × 465, so that the inspector keeps the desktop's 518 width.
      */
-    static final float PH = TAB ? 465f : 801f, PW = PH * 1.6f, PX = TAB ? 72f : 92f, PY = TAB ? 64f : 68f,
+    static float PH, PW, PX, PY, K;
+    /**
+     * 大预览 (P): the preview fills the middle as it always did; off is 写谱 (Kelvin 2026-12-10 新制谱器): a 768 × 480
+     * preview with the line list under it and the note and event areas right of it. A tablet keeps the big one.
+     */
+    static boolean big;
+    /**
+     * 大预览 on the desktop (P, Kelvin 2026-12-11 「大预览的状态下，直接把预览窗口放大到整个屏幕，只保留左侧边栏」): the
+     * 写谱 layout's preview alone right of the rail, as large as the window allows; a double click on a key or 浪花, or
+     * 大预览 again, goes back. ({@link #big} stays the tablet's layout.)
+     */
+    static boolean full;
+
+    /** Turns the desktop's 大预览 on or off. */
+    static void fullView(boolean on) {
+        full = on && !TAB;
+        layout(false);
+    }
+
+    /** 实机 before 大预览 turned it on. */
+    private boolean overlaysWas = true;
+
+    /** 大预览 on or off; it plays in 实机 (Kelvin 2026-12-11 「进大预览自动进实机模式」) and leaving gives back the view. */
+    void setFull(boolean on) {
+        if (TAB || on == full) return;
+        if (on) {
+            overlaysWas = overlays;
+            overlays = false;
+        } else {
+            overlays = overlaysWas;
+        }
+        fullView(on);
+    }
+
+    /** Puts the preview where the 大预览 or the 写谱 layout has it (a tablet always has its own). */
+    static void layout(boolean bigOne) {
+        big = bigOne || TAB;
+        PH = TAB ? 465f : big ? 801f : 480f;
+        PW = PH * 1.6f;
+        PX = TAB ? 72f : 92f;
+        PY = TAB ? 64f : 68f;
         K = PW / 1920f;
+        // 写谱: the timeline starts higher for the 缩放 and 镜头 rows under 垂判 (Kelvin 2026-12-10)
+        TL_TOP = TAB ? 589f : big ? 882f : 834f;
+        R_AUDIO = TL_TOP + 4f;
+        R_UP = R_AUDIO + 34f;
+        R_LOW = R_UP + R_UP_H + 4f;
+        R_FIELD = R_LOW + R_LOW_H + 2f;
+        R_SCALE = R_FIELD + R_FIELD_H + 2f;
+        R_CAM = R_SCALE + R_FIELD_H + 2f;
+        R_RULER = (big ? R_FIELD : R_CAM) + R_FIELD_H + 2f;
+        // 写谱 has no docked inspector (Kelvin 2026-12-11 「把整个右侧边栏都去掉」): the timeline runs to the edge
+        TR = TAB ? 826f : big ? 1402f : Gfx.W - 12f;
+        // 写谱: the inspector takes the event area's place (Kelvin 2026-12-11 「不要弹窗了」)
+        Inspector.place(TAB ? 826f : big ? 1402f : PX + PW + 10f + NOTE_W + 8f);
+        TW = TR - TX;
+        SB_X = TAB ? TR - 66f : TR - 64f;
+        STATS_X = (TAB ? SB_X : TR) - 8f - StatsPanel.W;
+        if (full && !TAB) {                                 // 大预览: the preview takes everything right of the rail
+            PY = 60f;
+            PH = Gfx.H - PY - 8f;
+            PW = PH * 1.6f;
+            PX = 64f + (Gfx.W - 64f - PW) * 0.5f;
+            K = PW / 1920f;
+        }
+    }
     /**
      * World y of the preview's top edge: the preview fits the game's field to a 1920 × 1200 world centred at
      * (960, 540) as a 16 : 10 screen does, so reference y is world y + 60 ({@link Field#refY}).
      */
     static final float WTOP = Field.WORLD_CY + Field.REF_H * 0.5f;
     /**
-     * The timeline and status bar end at {@link #TR}, where the inspector starts, 28 px right of the preview (1402;
-     * 826 on a tablet, under the touch bar {@link #AB_Y}, with taller rows for fingers).
+     * The timeline and status bar end at {@link #TR}: where the docked inspector starts, 28 px right of the big
+     * preview (1402; 826 on a tablet, under the touch bar {@link #AB_Y}, with taller rows for fingers), or near the
+     * window's edge in the 写谱 layout, whose inspector floats ({@link #layout}).
      */
-    static final float TX = TAB ? 136f : 150f, TR = Math.round(PX + PW) + (TAB ? 10f : 28f), TW = TR - TX,
-        TL_TOP = TAB ? 589f : 882f, TL_BOTTOM = TAB ? 836f : 1052f;
-    static final float R_AUDIO = TL_TOP + 4f, R_UP = R_AUDIO + 34f, R_UP_H = TAB ? 64f : 38f,
-        R_LOW = R_UP + R_UP_H + 4f, R_LOW_H = TAB ? 68f : 42f;
-    static final float R_FIELD = R_LOW + R_LOW_H + 2f, R_FIELD_H = TAB ? 34f : 22f, R_RULER = R_FIELD + R_FIELD_H + 2f;
+    static final float TX = TAB ? 136f : 150f, TL_BOTTOM = TAB ? 836f : 1052f;
+    static float TR, TW;
+    static final float R_UP_H = TAB ? 64f : 38f, R_LOW_H = TAB ? 68f : 42f, R_FIELD_H = TAB ? 34f : 22f;
+    /** Timeline rows, set by {@link #layout}; 写谱 has 垂判 in the 场地 row and 缩放, 镜头 rows under it. */
+    static float TL_TOP, R_AUDIO, R_UP, R_LOW, R_FIELD, R_SCALE, R_CAM, R_RULER;
+
+    static {
+        layout(false);
+    }
     /** The tablet's touch bar under the preview (undo, copy, delete, …: what the keyboard does on the desktop). */
-    private static final float AB_Y = PY + PH + 8f, AB_H = 44f;
+    private static final float AB_Y = 64f + 465f + 8f, AB_H = 44f;
     /** Hit distances grow this much for a finger. */
     private static final float TOUCH = TAB ? 2.5f : 1f;
     /** 统计: in the status bar, or at the end of the tablet's touch bar. */
-    private static final float SB_X = TAB ? TR - 66f : TR - 64f, SB_Y = TAB ? AB_Y : TL_BOTTOM + 4f,
-        SB_W = 56f, SB_H = TAB ? AB_H : 20f;
+    private static final float SB_Y = TAB ? AB_Y : TL_BOTTOM + 4f, SB_W = 56f, SB_H = TAB ? AB_H : 20f;
+    /** 统计 and its panel, set by {@link #layout}. */
+    private static float SB_X, STATS_X;
 
     /**
      * Tools (Kelvin 2026-11-01): select (N), the eight note kinds (keys 1–8), 漩涡 (9) and 水帘 (0); lanes and
@@ -83,11 +153,17 @@ final class EditorScreen implements CharterApp.View {
     /** By tool: the Drag (the 2D route) sits third on the rail, under 水流. */
     private static final float[] TOOL_Y = {64f, 124f, 172f, 268f, 316f, 364f, 412f, 460f, 508f, 568f, 616f, 220f};
     private static final float TOOL_H = 46f;
-    static final int[] SNAPS = {1, 2, 3, 4, 6, 8, 12, 16, 0};
-    static final String[] SNAP_LABELS = {"1/1", "1/2", "1/3", "1/4", "1/6", "1/8", "1/12", "1/16", "关"};
+    /**
+     * 拍数 and 轨道 snap steps (beats, lanes), 0 = 任意; Kelvin 2026-12-11 added 4/5, 2/5, 1/5 and 任意 (was 关) and gave
+     * 轨道 the same list.
+     */
+    static final double[] SNAP_STEPS = {1, 0.8, 0.5, 0.4, 1.0 / 3, 0.25, 0.2, 1.0 / 6, 0.125, 1.0 / 12, 0.0625, 0};
+    static final String[] SNAP_LABELS = {"1/1", "4/5", "1/2", "2/5", "1/3", "1/4", "1/5", "1/6", "1/8", "1/12", "1/16",
+        "任意"};
     static final float[] SPEEDS = {0.25f, 0.5f, 0.75f, 1f};
     static final String[] SPEED_LABELS = {"0.25×", "0.5×", "0.75×", "1.0×"};
-    private static final Color PV_BG = Gfx.c(0x050920), UP_INK = Gfx.c(0xE6ECFF), DRAG_INK = Gfx.c(0xC3ADFF);
+    /** Drag keys are yellow in the timeline and on the rail too (Kelvin 2026-12-11, were light purple). */
+    private static final Color PV_BG = Gfx.c(0x050920), UP_INK = Gfx.c(0xE6ECFF), DRAG_INK = Chan.DRAG;
     private static final float AUTOSAVE_S = 120f;
     /** The game's own defaults, for JACKET BACKGROUND and BACKGROUND DIM under the preview. */
     private static final Settings GAME = new Settings();
@@ -109,7 +185,7 @@ final class EditorScreen implements CharterApp.View {
     int tool = T_SELECT;
     /** The tool N goes back to from 选择: the last other tool picked, 水滴 at first. */
     private int lastTool = T_TAP;
-    int snapIdx = 3, speedIdx = 3;
+    int snapIdx = 5, speedIdx = 3;
     /** The editor's marks over the preview; off is 实机, the game's HUD and hit effects (Kelvin 2026-10-27). */
     boolean overlays = true;
     boolean zone = false;   // strong judgement zones in the preview, off by default (Kelvin 2026-12-03)
@@ -147,7 +223,7 @@ final class EditorScreen implements CharterApp.View {
     /** The statistics panel above the status bar's 统计 button (Kelvin 2026-10-13). */
     final StatsPanel stats = new StatsPanel();
     boolean statsOpen;
-    private static final float STATS_X = (TAB ? SB_X : TR) - 8f - StatsPanel.W, STATS_Y = TL_BOTTOM - 6f - StatsPanel.H;
+    private static final float STATS_Y = TL_BOTTOM - 6f - StatsPanel.H;
     private final Matrix4 pvMatrix = new Matrix4();
     /** Rectangles of the preview's world as clips of the canvas (the 实机 corner HUD around the pause control). */
     private final CharterPreview.Clip pvClip = new CharterPreview.Clip() {
@@ -179,7 +255,25 @@ final class EditorScreen implements CharterApp.View {
     // ---- drag state
     private static final int D_NONE = 0, D_PLACE = 1, D_PRESS_NOTE = 2, D_MOVE = 3, D_LENGTH = 4, D_SEEK = 7, D_BOX = 8,
         D_TL_PRESS = 9, D_TL_MOVE = 10, D_PAN = 11,
-        D_PV_START = 12, D_PV_END = 13, D_VEIL = 14, D_VEIL_PT = 15, D_KF = 16;
+        D_PV_START = 12, D_PV_END = 13, D_VEIL = 14, D_VEIL_PT = 15, D_KF = 16, D_LINE = 17, D_VJ = 18;
+    /**
+     * The key the note area is about to place (beat NaN = none), shown in the preview the next frame too (Kelvin
+     * 2026-12-10: 「我在放按键的地方移动的时候，实机画面并没有同步显示」).
+     */
+    float naBeat = Float.NaN, naDur, naFrac;
+    int naLane;
+    Line naLine;
+    /**
+     * The key the preview is about to place (beat NaN = none), drawn in the note area the same frame (Kelvin
+     * 2026-12-11: hovering a placing tool over the preview showed nothing there).
+     */
+    float pgBeat = Float.NaN, pgDur, pgFrac;
+    int pgLane;
+    Line pgLine;
+    /** The 垂判 switch dragged in the bottom row, and the last press there (a second one soon after adds one). */
+    private float[] dVj;
+    private long vjClick;
+    private float vjClickX;
     /** Veil handles: a polygon point's index, the circle's radius dot, or none. */
     private static final int H_NONE = -1, H_RADIUS = -2;
     private int drag;
@@ -216,6 +310,81 @@ final class EditorScreen implements CharterApp.View {
      * it to that 浪花, and the 水滴 / 水流 / Drag tools place keys on it.
      */
     int bindUid;
+    /** The 写谱 layout's parts (Kelvin 2026-12-10 新制谱器): the line list, the vertical note area, the event area. */
+    final LinePanel lines;
+    final NoteArea notesArea;
+    /** The event area's groups: each line the note area shows, one {@link EventArea} each (Kelvin 2026-12-11). */
+    private final ArrayList<EventArea> eventAreas = new ArrayList<>();
+    /** How many of {@link #eventAreas} were drawn this frame. */
+    private int areasDrawn;
+    /** Lines shown in the note and event areas: {@link Chan#LINE_UP}, {@link Chan#LINE_LOW} or a 浪花's uid. */
+    final ArrayList<Integer> shown = new ArrayList<>();
+    /** The event picked in the event area: its line, its channel ({@link Chan}) and its index (−1 = none). */
+    int evCode = Chan.LINE_LOW, evKind = Chan.LOW, evIdx = -1;
+    /**
+     * The event editor over the note area is open (Kelvin 2026-12-11 「点击一个事件单独跳出一个界面来编辑…直接覆盖按键那一
+     * 栏」), on events {@link #evLo} … {@link #evHi} (adjacent ones, Shift / Ctrl + click), {@link #evIdx} the one
+     * edited.
+     */
+    boolean evOpen;
+    int evLo = -1, evHi = -1;
+    /**
+     * The selected note's page open in the note area's place ({@link Inspector#keyPage}): 0 none, else
+     * {@link Inspector#KP_TRAIL} … {@link Inspector#KP_MORE}.
+     */
+    int keyPage;
+
+    /**
+     * @return the one selected note in the 写谱 layout, whose settings and events the event area shows instead of the
+     *         old 音符 page (Kelvin 2026-12-11 「原来的那种编辑界面不要了」), else null
+     */
+    Doc.DNote keyNote() {
+        if (big || s.sel.size() != 1) return null;
+        return s.selected().get(0);
+    }
+
+    /** Picks event {@code idx} of the current channel alone. */
+    void pickEv(int idx) {
+        evIdx = evLo = evHi = idx;
+    }
+
+    /** @return the picked events {lo, hi} in a list of {@code size}: the range while it holds {@link #evIdx}. */
+    int[] evRange(int size) {
+        if (evLo >= 0 && evLo <= evIdx && evIdx <= evHi && evHi < size) return new int[]{evLo, evHi};
+        return new int[]{evIdx, evIdx};
+    }
+
+    /** Opens the event editor over the note area (the inspector, if it covers the event area, gives way). */
+    void openEv() {
+        evOpen = true;
+        if (insp.shown && !insp.pinned) insp.close();
+    }
+
+    /** Closes the event editor and lets go of its events (Kelvin 2026-12-11: × left them picked). */
+    void closeEv() {
+        evOpen = false;
+        evIdx = evLo = evHi = -1;
+    }
+
+    /** @return true while the event editor is drawn in the note area's place. */
+    boolean evShown() {
+        if (!evOpen || evKind == Chan.VJ || evIdx < 0) return false;
+        java.util.List<Doc.Ev> list = Chan.list(s.doc, evCode, evKind);
+        return list != null && evIdx < list.size();
+    }
+    /**
+     * 轨道 snap ({@link #SNAP_LABELS}, the top bar's 轨道 dropdown; A switches 任意 and the last other one; Alt holds it
+     * off): 1/1 = lane centres, as 吸附轨道 did (Kelvin 2026-12-10 「可以再加一个吸附轨道的按钮」, 2026-12-11 「和拍数一样的吸附选项」).
+     */
+    int laneSnapIdx, laneSnapLast;
+    /** 调线模式 (L, Kelvin 2026-12-10): the preview's 上线 and 下线 can be dragged. */
+    boolean lineMode;
+    /** The note and event areas' time axis: pixels a beat, the body's top and bottom, the playhead's y. */
+    float vPpb = 90f, vTop, vBot, vPlay;
+    /** 「浪花 n」: each 浪花's number by beat, made once a frame. */
+    private final HashMap<Integer, Integer> tideNos = new HashMap<>();
+    /** The line dragged in 调线模式 ({@link Chan#UP} or {@link Chan#LOW}). */
+    private int dLineKind;
     /** Field-row bars of this frame: {x0, x1, lane id or LINE_BAR − line channel}. */
     static final int LINE_BAR = -1000;
     private final ArrayList<float[]> bars = new ArrayList<>();
@@ -228,6 +397,8 @@ final class EditorScreen implements CharterApp.View {
         this.g = app.g;
         this.im = app.im;
         this.s = s;
+        Chan.lane = Chan.NO_LANE;                                   // a chart opens on 母线, no lane ticked
+        Chan.view.clear();
         pb = new Playback(app.platform);
         pb.load(s.song.audio);
         if (pb.durationMs() <= 0f) pb.setDurationMs((float) Math.max(30000.0, s.beatToMs(s.doc.lastBeat() + 8f)));
@@ -237,6 +408,9 @@ final class EditorScreen implements CharterApp.View {
         pv.setChart(s.chart);
         insp = new Inspector(this);
         insp.tab = Inspector.NOTE;
+        lines = new LinePanel(this);
+        notesArea = new NoteArea(this);
+        shown.add(Chan.LINE_LOW);
     }
 
     // ================================================================== helpers
@@ -267,21 +441,43 @@ final class EditorScreen implements CharterApp.View {
 
     /** @return the snap step in beats (0 when snapping is off). */
     float step() {
-        int d = SNAPS[snapIdx];
-        return d > 0 ? 1f / d : 0f;
+        return (float) SNAP_STEPS[snapIdx];
     }
 
     float snap(float b) {
-        float st = step();
-        return st > 0f ? Math.round(b / st) * st : Math.round(b * 1000f) / 1000f;
+        double st = SNAP_STEPS[snapIdx];
+        return st > 0 ? (float) (Math.round(b / st) * st) : Math.round(b * 1000f) / 1000f;
     }
 
     void seekBeat(float b) {
         pb.seek(s.beatToMs(b));
     }
 
+    /**
+     * 轨道编号的显示（Kelvin 2026-12-10）：轨道是 -3.5 … 3.5，整数是两条轨道之间的线；文件里照旧是 -4 … -1、1 … 4。
+     * The number shown for lane {@code id}: lanes read -3.5 … 3.5 and whole numbers are the lines between them; the
+     * file keeps the game's ids (-4 … -1, 1 … 4).
+     */
     static String laneName(int id) {
-        return id > 0 ? "+" + id : Integer.toString(id);
+        return Doc.num(laneShow(id));
+    }
+
+    /** @return lane {@code id} as shown: half a lane in towards the centre line. */
+    static float laneShow(int id) {
+        return id < 0 ? id + 0.5f : id > 0 ? id - 0.5f : 0f;
+    }
+
+    /** @return the file's lane position for a shown one (-0.5 → -1, 1 → 1.5, 0 → the centre line 0). */
+    static float laneRaw(float shown) {
+        return shown >= 0.5f ? shown + 0.5f : shown <= -0.5f ? shown - 0.5f : 2f * shown;
+    }
+
+    /** @return lane {@code id} {@code frac} of the way to the next lane, as shown. */
+    static String posName(Doc d, int id, float frac) {
+        int i = d.laneIndex(id);
+        if (frac <= 0f || i < 0 || i + 1 >= d.lanes.size()) return laneName(id);
+        float a = laneShow(id), b = laneShow(d.lanes.get(i + 1).id);
+        return Doc.num(Math.round((a + frac * (b - a)) * 1e4f) / 1e4f);
     }
 
     static String lineZh(Line l) {
@@ -332,12 +528,28 @@ final class EditorScreen implements CharterApp.View {
                 s.lib.autosave(s.song, s.diff, s.doc.toJson());
             }
         }
+        if (full) {                                         // 大预览: the preview, the rail and the top bar alone
+            preview();
+            rail();
+            topBar();
+            if (im.released || !im.down) endDrag();
+            return;
+        }
+        insp.tidy();
         if (statsOpen) im.block(STATS_X, STATS_Y, StatsPanel.W, StatsPanel.H);
+        float ib = Inspector.bottom();
+        boolean panelWas = !big && insp.shown;
+        if (panelWas) im.block(Inspector.X, 56f, Gfx.W - Inspector.X, ib - 56f);
         preview();
+        if (!big) parts();
         timeline();
         rail();
         if (TAB) touchBar();
         else statusBar();
+        im.unblock();                                       // the 写谱 inspector takes the mouse again
+        if (statsOpen) im.block(STATS_X, STATS_Y, StatsPanel.W, StatsPanel.H);
+        // opened by this frame's click (an event under it): that click is not the panel's
+        if (!big && !panelWas) im.block(Inspector.X, 56f, Gfx.W - Inspector.X, ib - 56f);
         insp.draw();
         topBar();
         if (statsOpen) {
@@ -408,7 +620,7 @@ final class EditorScreen implements CharterApp.View {
         }
         if (im.key(Input.Keys.NUM_0) || im.key(Input.Keys.NUMPAD_0)) setTool(T_CURTAIN);
         if (im.key(Input.Keys.G)) setTool(T_DRAG);
-        if (im.key(Input.Keys.TAB)) s.placeLine = s.placeLine == Line.UPPER ? Line.LOWER : Line.UPPER;
+        if (im.key(Input.Keys.TAB)) flipLine();
         if (im.key(Input.Keys.FORWARD_DEL) || im.key(Input.Keys.DEL)) {
             if (veilTab() && s.veilSel != 0) deleteVeil();
             else deleteSel();
@@ -418,15 +630,37 @@ final class EditorScreen implements CharterApp.View {
             else mirror();
         }
         if (im.key(Input.Keys.D)) insp.applyTemplate(s, s.selected(), 0);
-        if (im.key(Input.Keys.K)) kf.toggle();
+        if (im.key(Input.Keys.K)) keyframe();
+        if (im.key(Input.Keys.P) && !TAB) setFull(!full);
+        if (im.key(Input.Keys.A)) {
+            int free = SNAP_LABELS.length - 1;
+            if (laneSnapIdx != free) laneSnapLast = laneSnapIdx;
+            laneSnapIdx = laneSnapIdx != free ? free : laneSnapLast;
+            im.toast("轨道吸附：" + SNAP_LABELS[laneSnapIdx] + (laneSnapIdx != free ? "（按住 Alt 临时不吸）" : ""));
+        }
+        if (im.key(Input.Keys.L)) {
+            lineMode = !lineMode;
+            im.toast(lineMode ? "调线模式：在预览里拖上线、下线" : "调线模式：关");
+        }
+        if (im.key(Input.Keys.T)) tether();
+        if (im.key(Input.Keys.ENTER) && !im.textFocus() && !s.sel.isEmpty()) insp.show(Inspector.NOTE);
         if (im.key(Input.Keys.ESCAPE) && statsOpen) statsOpen = false;
         else if (im.key(Input.Keys.ESCAPE) && !im.popupOpen()) {
             if (bindUid != 0) bindUid = 0;
+            else if (evShown()) closeEv();
+            else if (keyPage != 0) keyPage = 0;
             else if (!s.sel.isEmpty()) s.sel.clear();
+            else if (!big && insp.shown) insp.close();
             else tool = T_SELECT;
         }
-        if (im.key(Input.Keys.LEFT)) stepTime(-1);
-        if (im.key(Input.Keys.RIGHT)) stepTime(1);
+        if (im.key(Input.Keys.LEFT)) {
+            if (im.alt) panLane(-1);
+            else stepTime(-1);
+        }
+        if (im.key(Input.Keys.RIGHT)) {
+            if (im.alt) panLane(1);
+            else stepTime(1);
+        }
         if (im.key(Input.Keys.UP)) nudge(1);
         if (im.key(Input.Keys.DOWN)) nudge(-1);
         if (im.key(Input.Keys.HOME)) pb.seek(0);
@@ -439,7 +673,7 @@ final class EditorScreen implements CharterApp.View {
     }
 
     /** Ctrl or Shift held, or the tablet's 多选 on: a click adds to the selection. */
-    private boolean adding() {
+    boolean adding() {
         return im.shift || im.ctrl || multi;
     }
 
@@ -452,7 +686,7 @@ final class EditorScreen implements CharterApp.View {
         seekBeat(b);
     }
 
-    private void wheelTime() {
+    void wheelTime() {
         if (im.ctrl) {
             float f = (float) Math.pow(1.25, im.wheel);
             double px = (beat - tlStart) / tlSpan;
@@ -548,7 +782,7 @@ final class EditorScreen implements CharterApp.View {
 
     /**
      * Pastes the copied notes so that the earliest lands on the snap line at (or after) the playhead.
-     * Like moving a judgement, relative events follow and absolute events keep their beats (Kelvin 2026-10-13).
+     * Like moving a judgement, every event goes along (all absolute since Kelvin 2026-12-11).
      */
     void paste() {
         if (clipboard.isEmpty()) return;
@@ -685,7 +919,7 @@ final class EditorScreen implements CharterApp.View {
         }
         if (it.veil != 0) {
             s.veilSel = it.veil;
-            insp.tab = Inspector.VEIL;
+            insp.show(s.doc.curtains.contains(s.doc.veilByUid(it.veil)) ? Inspector.CURTAIN : Inspector.VEIL);
         }
         if (!Float.isNaN(it.beat)) {
             pb.pause();
@@ -1177,7 +1411,7 @@ final class EditorScreen implements CharterApp.View {
         if (t != T_SELECT) lastTool = t;
         if (t == T_VEIL || t == T_CURTAIN) {
             mantleCurtain = t == T_CURTAIN;
-            insp.tab = Inspector.VEIL;
+            insp.show(mantleCurtain ? Inspector.CURTAIN : Inspector.VEIL);
         }
     }
 
@@ -1186,7 +1420,7 @@ final class EditorScreen implements CharterApp.View {
         return tool == T_VEIL || tool == T_CURTAIN;
     }
 
-    private NoteType placeType() {
+    NoteType placeType() {
         switch (tool) {
             case T_TAP: return NoteType.TAP;
             case T_HOLD: return NoteType.HOLD;
@@ -1200,20 +1434,35 @@ final class EditorScreen implements CharterApp.View {
     }
 
     /** @return true for the tools that place a long note (水流 and the three long kinds); drag sets the length. */
-    private boolean longTool() {
+    boolean longTool() {
         return tool == T_HOLD || tool == T_LMINE || tool == T_TSTREAM || tool == T_TSMINE;
     }
 
-    private boolean placing() {
+    boolean placing() {
         return (tool >= T_TAP && tool <= T_TSMINE) || tool == T_DRAG;
     }
 
     /**
      * Steps per lane of a 水滴, 水流, Drag, 水雷 or 轨道水雷 placed or moved on a judgement line: they go anywhere, not
      * only into a lane (Kelvin 2026-12-03 「直接把下面的这个判定线也允许放置无轨按键吧，drag和drop分开处理太麻烦了」;
-     * Drags took quarters before; 水雷 since 2026-12-04), a twentieth of the way from one lane's centre to the next.
+     * Drags took quarters before; 水雷 since 2026-12-04): 240 a lane so every 轨道 step is whole (it was 20); 任意
+     * keeps the old twentieths ({@link #FREE}).
      */
-    static final int SPOTS = 20;
+    static final int SPOTS = 240, FREE = SPOTS / 20;
+
+    /** @return the 轨道 step in spots: the dropdown's, or {@link #FREE} for 任意 and while Alt is held. */
+    int laneStep() {
+        int st = (int) Math.round(SNAP_STEPS[laneSnapIdx] * SPOTS);
+        return st > 0 && !im.alt ? st : FREE;
+    }
+
+    /**
+     * @return spot {@code q} put on the grid of every {@code st} spots counted from {@code a} (the centre of lane 0.5,
+     *         so 4/5 and 2/5 sit evenly about the middle), within 0 … {@code last}
+     */
+    static int onGrid(int q, int st, int a, int last) {
+        return MathUtils.clamp(a + Math.round((q - a) / (float) st) * st, 0, last);
+    }
 
     /** @return true for the tools whose keys go anywhere along the line ({@link #SPOTS}): 水滴, 水流, Drag, 水雷, 轨道水雷 */
     private boolean spotTool() {
@@ -1276,6 +1525,7 @@ final class EditorScreen implements CharterApp.View {
     }
 
     private void preview() {
+        pgBeat = Float.NaN;
         g.rect(PX, PY, PW, PH, PV_BG);
         pvJacket();
         boolean ready = s.chart != null;
@@ -1293,7 +1543,7 @@ final class EditorScreen implements CharterApp.View {
         float bTagX = PX + PW - 12f - PV_GRID_W, bTagY = PY + 12f, bCol2 = bTagX + PV_BTN_W + PV_BTN_GAP;
         float bCol0 = bTagX - PV_BTN_W - PV_BTN_GAP;                 // the video's two buttons, left of the grid
         float bColA = TAB ? bCol0 : bCol0 - PV_BTN_W - PV_BTN_GAP;   // the judgement areas' button, left of those
-        boolean overUi = im.inside(bColA, bTagY, PX + PW - 12f - bColA, 54f)
+        boolean overUi = big && im.inside(bColA, bTagY, PX + PW - 12f - bColA, 54f)
             || overlays && im.inside(PX + 12f, PY + 12f, 260f, 54f);
         boolean inCanvas = im.hover(PX, PY, PW, PH) && !overUi;
         float rx = rxOf(im.mx), ry = ryOf(im.my);
@@ -1320,16 +1570,14 @@ final class EditorScreen implements CharterApp.View {
                         id == s.laneSel || s.lanePick.contains(id) ? Gfx.GND : Gfx.INK3, 1);
                 }
                 float rEdge = PX + PW - 12f;
-                g.text("上线 upper · y " + Math.round(Field.refY(upY)), rEdge, uy(upY) + 15f, 12, Gfx.INK1, 2);
-                g.text("下线 lower · y " + Math.round(Field.refY(lowY)), rEdge, uy(lowY) - 12f, 12, Gfx.GND, 2);
+                g.text("上线 · " + Chan.show(Chan.UP, Field.refY(upY)), rEdge, uy(upY) + 15f, 12, Gfx.INK1, 2);
+                g.text("下线 · " + Chan.show(Chan.LOW, Field.refY(lowY)), rEdge, uy(lowY) - 12f, 12, Gfx.GND, 2);
+                if (lineMode) lineHandles();
                 // binding, or dragging a bound key: the 浪花's own frame instead of the lanes' grid
                 Doc.DNote ft = bindTide() != null ? bindTide()
                     : drag == D_MOVE && dNote != null && dNote.bound != 0 ? s.doc.byUid(dNote.bound) : null;
                 if (ft != null) seaGrid(ft, drag == D_MOVE ? dNote.line : s.placeLine);
-                else {
-                    laneHints(lay, upY, lowY);
-                    if (placing()) grid(e, lay);
-                }
+                else if (placing()) grid(e, lay);           // no dashed lane centres since 2026-12-11 (Kelvin)
             }
             noteOverlays(hot);
             kf.overlay();
@@ -1349,14 +1597,17 @@ final class EditorScreen implements CharterApp.View {
                     float tb = snap(beatAtRef(s.placeLine, slY - seaShift(bindTide(), s.placeLine)));
                     ghost(tb, 0f, 0, 0f, s.placeLine, seaX(slX));
                 } else {
-                    int i = lay.indexAtX(rx), q = spotTool() ? keySpot(lay, rx) : -1;
+                    int i = lay.indexAtX(rx), q = spotTool() ? spot(lay, rx) : -1;
                     float tb = snap(beatAtRef(s.placeLine, ry));
                     if (q >= 0) ghost(tb, 0f, lay.idAt(q / SPOTS), (q % SPOTS) / (float) SPOTS, s.placeLine, Float.NaN);
                     else if (i >= 0 || laneless()) {
                         ghost(tb, 0f, i >= 0 ? lay.idAt(i) : 0, 0f, s.placeLine, Float.NaN);
                     }
                 }
+            } else if (placing() && overlays && !Float.isNaN(naBeat) && naLine != null) {
+                ghost(naBeat, naDur, naLane, naFrac, naLine, Float.NaN);     // the key the note area is placing
             }
+            naBeat = Float.NaN;
         } else {
             g.text("谱面暂时无法预览：" + s.buildError, PX + PW * 0.5f, PY + PH * 0.5f, 14, Gfx.BAD, 1);
         }
@@ -1380,32 +1631,63 @@ final class EditorScreen implements CharterApp.View {
             g.box(tx, PY + 44f, tw, 28f, 4f, Gfx.BAR, Gfx.WAVE);
             g.text(tip, tx + 12f, PY + 58f, 13, Gfx.INK1);
         }
-        if (im.button("pv-sync", bTagX, bTagY, PV_BTN_W, 24f, SYNC_LABELS[pv.syncHint()], Im.NORMAL, 12)) {
+        // the view buttons: a grid over the preview's top right (tablet), or one row under it (写谱); none in 大预览
+        if (!full) viewButtons(bTagX, bTagY, bCol2, bCol0, bColA);
+        if (lineMode && overlays) {
+            String tip = "调线模式（L）：拖上线、下线 · 没记关键帧时改整首，记了（K）之后改第 "
+                + String.format(Locale.ROOT, "%.2f", beat) + " 拍 · 再按 L 退出";
+            float tw = g.width(tip, 12) + 20f, tx = PX + (PW - tw) * 0.5f;
+            g.box(tx, PY + PH - 34f, tw, 24f, 4f, Gfx.BAR, Gfx.SYNC);
+            g.text(tip, tx + 10f, PY + PH - 22f, 12, Gfx.SYNC);
+        }
+
+        pvInput(ready, inCanvas, hot, rx, ry);
+    }
+
+    /** The preview's view buttons: a grid over its top right (tablet), or one row under it (写谱). */
+    private void viewButtons(float bTagX, float bTagY, float bCol2, float bCol0, float bColA) {
+        float[] bx = big ? new float[]{bTagX, bCol2, bTagX, bCol2, bColA, bCol0, bCol0, bColA} : new float[8];
+        float[] by = big ? new float[]{bTagY, bTagY, bTagY + 30f, bTagY + 30f, bTagY + 30f, bTagY, bTagY + 30f, bTagY}
+            : new float[8];
+        float bw = big ? PV_BTN_W : (PW - 28f) / 8f;
+        int bs = big ? 12 : 11;
+        if (!big) {
+            for (int i = 0; i < 8; i++) {
+                bx[i] = PX + i * (bw + 4f);
+                by[i] = PY + PH + 8f;
+            }
+        }
+        if (im.button("pv-sync", bx[0], by[0], bw, 24f, SYNC_LABELS[pv.syncHint()], Im.NORMAL, bs)) {
             pv.setSyncHint((pv.syncHint() + 1) % SYNC_LABELS.length);
         }
-        if (im.button("pv-view", bCol2, bTagY, PV_BTN_W, 24f, "⇆ 实机", overlays ? Im.NORMAL : Im.ON, 12)) {
+        if (im.button("pv-view", bx[1], by[1], bw, 24f, "⇆ 实机", overlays ? Im.NORMAL : Im.ON, bs)) {
             overlays = !overlays;
         }
-        if (im.button("pv-zone", bTagX, bTagY + 30f, PV_BTN_W, 24f, "显示：判定区 " + (zone ? "✓" : "×"), Im.NORMAL, 12)) {
+        if (im.button("pv-zone", bx[2], by[2], bw, 24f, (big ? "显示：判定区 " : "判定区 ") + (zone ? "✓" : "×"),
+            Im.NORMAL, bs)) {
             zone = !zone;
         }
-        if (im.button("pv-fake", bCol2, bTagY + 30f, PV_BTN_W, 24f, "时间轴假键 " + (timelineFakes ? "✓" : "×"),
-            Im.NORMAL, 12)) {
+        if (im.button("pv-fake", bx[3], by[3], bw, 24f, (big ? "时间轴假键 " : "假键 ") + (timelineFakes ? "✓" : "×"),
+            Im.NORMAL, bs)) {
             timelineFakes = !timelineFakes;
         }
-        if (im.button("pv-range", bColA, bTagY + 30f, PV_BTN_W, 24f, "判定范围 " + (ranges ? "✓" : "×"),
-            ranges ? Im.ON : Im.NORMAL, 12)) {
+        if (im.button("pv-range", bx[4], by[4], bw, 24f, "判定范围 " + (ranges ? "✓" : "×"),
+            ranges ? Im.ON : Im.NORMAL, bs)) {
             ranges = !ranges;
         }
         if (!TAB) {                                             // no ffmpeg on a tablet
-            ratio = im.dropdown("pv-ratio", bCol0, bTagY, PV_BTN_W, 24f, "视频比例 " + RATIOS[ratio], RATIOS, ratio);
-            if (im.button("pv-export", bCol0, bTagY + 30f, PV_BTN_W, 24f, "导出预览视频", Im.NORMAL, 12)) askExport();
+            ratio = im.dropdown("pv-ratio", bx[5], by[5], bw, 24f, (big ? "视频比例 " : "比例 ") + RATIOS[ratio], RATIOS,
+                ratio);
+            if (im.button("pv-export", bx[6], by[6], bw, 24f, big ? "导出预览视频" : "导出视频", Im.NORMAL, bs)) askExport();
         }
-        if (overlays && im.button("pv-snap", bColA, bTagY, PV_BTN_W, 24f,
-            s.sel.isEmpty() ? "定轨对齐（全谱）" : "定轨对齐（选中的）", Im.NORMAL, 12)) {
+        if (overlays && im.button("pv-snap", bx[7], by[7], bw, 24f,
+            !big ? "定轨对齐" : s.sel.isEmpty() ? "定轨对齐（全谱）" : "定轨对齐（选中的）", Im.NORMAL, bs)) {
             snapLanes();
         }
+    }
 
+    /** The preview's wheel, presses, right-click delete and drags. */
+    private void pvInput(boolean ready, boolean inCanvas, Doc.DNote hot, float rx, float ry) {
         if (!ready || im.modalOpen()) return;
         if (inCanvas && im.wheel != 0f) wheelTime();
         if (inCanvas && hot != null) im.cursor(Cursor.SystemCursor.Hand);
@@ -1473,18 +1755,6 @@ final class EditorScreen implements CharterApp.View {
             im.open(new Im.Modal("导出没有成功", e.error(), new String[]{"好"}, (b, t) -> { }));
         } else {
             im.toast("已取消导出");
-        }
-    }
-
-    /**
-     * 轨道中线 (Kelvin 2026-12-03 「每条轨道正中央画一个淡淡的提示」): a faint dashed line down each lane's centre, where
-     * 定轨对齐 ({@link #snapLanes}) puts the keys near it.
-     */
-    private void laneHints(LaneLayout lay, float upY, float lowY) {
-        for (int i = 0; i < lay.count(); i++) {
-            if (!lay.active(i)) continue;
-            float x = ux(lay.centre(i));
-            g.dashed(x, uy(upY), x, uy(lowY), 1.5f, 8f, Gfx.INK1, 0.22f);
         }
     }
 
@@ -1576,7 +1846,7 @@ final class EditorScreen implements CharterApp.View {
                 g.text("!", x + w + 2f, y - 2f, 12, Gfx.PRI_INK, 1);
             }
             if (n == one) {
-                String lane = n.frac > 0f ? Doc.num(s.doc.lanePos(n)) : laneName(n.lane);
+                String lane = posName(s.doc, n.lane, Doc.betweenable(n.type) ? n.frac : 0f);
                 String at = n.inLane() ? " · 轨 " + lane : n.bound != 0 ? " · 浪花上 x " + Doc.num(n.seaX) : "";
                 String tip = n.nameZh() + at + " · 拍 "
                     + Im.fmt(n.judgement);
@@ -1744,7 +2014,7 @@ final class EditorScreen implements CharterApp.View {
         v.end = v.start + 8f;
         (mantleCurtain ? s.doc.curtains : s.doc.veils).add(v);
         s.veilSel = v.uid;
-        insp.tab = Inspector.VEIL;
+        insp.show(mantleCurtain ? Inspector.CURTAIN : Inspector.VEIL);
         s.changed(false);
     }
 
@@ -1760,7 +2030,10 @@ final class EditorScreen implements CharterApp.View {
         s.changed(true);
     }
 
-    /** Puts the dragged point of a polygon, or the edge of a circle, under the pointer (in the veil's own frame). */
+    /**
+     * Sizes the dragged veil: the edge of a circle, or a polygon scaled so the dragged point is as far out as the
+     * pointer (the shape stays as it was added, Kelvin 2026-12-11).
+     */
     private void handleTo(float rx, float ry) {
         Veil v = s.veil(dVeil);
         if (v == null) return;
@@ -1773,14 +2046,13 @@ final class EditorScreen implements CharterApp.View {
             dVeil.radius = r;
         } else {
             if (2 * dHandle + 1 >= dVeil.points.length) return;
-            double a = Math.toRadians(v.rotationAt(beat));
-            float c = (float) Math.cos(a), sn = (float) Math.sin(a);
-            float lx = Math.max(-Veil.MAX_SIZE, Math.min(Veil.MAX_SIZE, Math.round(dx * c + dy * sn)));
-            float ly = Math.max(-Veil.MAX_SIZE, Math.min(Veil.MAX_SIZE, Math.round(dy * c - dx * sn)));
-            if (lx == dVeil.points[2 * dHandle] && ly == dVeil.points[2 * dHandle + 1]) return;
+            float d0 = (float) Math.hypot(dVeil.points[2 * dHandle], dVeil.points[2 * dHandle + 1]);
+            float r0 = Inspector.size(dVeil), d = (float) Math.hypot(dx, dy);
+            if (d0 < 1f || r0 <= 0f) return;
+            float r = Math.max(Veil.MIN_SIZE, Math.min(Veil.MAX_SIZE, Math.round(r0 * d / d0)));
+            if (r == Math.round(r0)) return;
             lazyMark();
-            dVeil.points[2 * dHandle] = lx;
-            dVeil.points[2 * dHandle + 1] = ly;
+            Inspector.scale(dVeil, r / r0);
         }
         s.changed(true);
     }
@@ -1791,11 +2063,9 @@ final class EditorScreen implements CharterApp.View {
         return Math.abs(rx - obPt[0]) * K < 14f * TOUCH && Math.abs(ry - obPt[1]) * K < 14f * TOUCH;
     }
 
-    /** @return lane {@code id} {@code frac} of the way to the next lane as the file writes it: "+2", or "1.35" */
+    /** @return lane {@code id} {@code frac} of the way to the next lane, as shown ({@link #posName}). */
     private String lanePosName(int id, float frac) {
-        int i = s.doc.laneIndex(id);
-        if (frac <= 0f || i < 0 || i + 1 >= s.doc.lanes.size()) return laneName(id);
-        return Doc.num(Math.round((id + frac * (s.doc.lanes.get(i + 1).id - id)) * 1e4f) / 1e4f);
+        return posName(s.doc, id, frac);
     }
 
     /** The dashed box of the note about to be placed; {@code bx} is its x on the binding 浪花, NaN in a lane. */
@@ -1805,6 +2075,13 @@ final class EditorScreen implements CharterApp.View {
         NoteType type = placeType();
         boolean up = line == Line.UPPER;
         boolean bound = !Float.isNaN(bx);
+        if (!bound) {
+            pgBeat = tb;
+            pgDur = dur;
+            pgLane = laneId;
+            pgFrac = frac;
+            pgLine = line;
+        }
         float ly = e.lineY(line) + (bound ? seaShift(drag == D_PLACE ? s.doc.byUid(dBound) : bindTide(), line) : 0f);
         float pos = (tb - beat) * spd() - pv.drawShift(type);
         float y = up ? ly - pos : ly + pos;
@@ -1846,6 +2123,7 @@ final class EditorScreen implements CharterApp.View {
     private void pressPreview(float rx, float ry, Doc.DNote hot) {
         LaneLayout lay = pv.engine().layout();
         dMarked = false;
+        if (lineMode && pressLine()) return;
         if (veilPage() && pressVeil(rx, ry)) return;
         if (veilTool()) {
             placeVeil(rx, ry);
@@ -1867,9 +2145,18 @@ final class EditorScreen implements CharterApp.View {
             return;
         }
         if (hot != null) {
+            long now = com.badlogic.gdx.utils.TimeUtils.millis();
+            boolean twice = hot.uid == pvClickUid && now - pvClickT < 400;
+            pvClickT = now;
+            pvClickUid = hot.uid;
+            if (twice && full) {
+                backTo(hot);
+                return;
+            }
+            evOpen = false;                                     // the note area comes back for the key
             if (adding()) s.select(hot, true);
             else if (!s.sel.contains(hot.uid)) s.select(hot, false);
-            insp.tab = Inspector.NOTE;
+            insp.show(Inspector.NOTE);
             drag = D_PRESS_NOTE;
             dNote = hot;
             dPressRx = rx;
@@ -1904,11 +2191,32 @@ final class EditorScreen implements CharterApp.View {
         dBeat = snap(beatAtRef(dLine, ry));
         dLane = i >= 0 ? lay.idAt(i) : s.doc.lanes.get(0).id;
         dFrac = 0f;
-        int q = spotTool() ? keySpot(lay, rx) : -1;
+        int q = spotTool() ? spot(lay, rx) : -1;
         if (q >= 0) {
             dLane = lay.idAt(q / SPOTS);
             dFrac = (q % SPOTS) / (float) SPOTS;
         }
+    }
+
+    /** The last press on a key in the 大预览 preview, for its double click. */
+    private long pvClickT;
+    private int pvClickUid;
+
+    /** 大预览: a double click on a key or 浪花 goes back to 写谱 with it picked and its line in the note area. */
+    void backTo(Doc.DNote n) {
+        setFull(false);
+        showLine(n.bound != 0 ? n.bound : n.line == Line.UPPER ? Chan.LINE_UP : Chan.LINE_LOW, false);
+        s.select(n, false);
+        insp.show(Inspector.NOTE);
+    }
+
+    /**
+     * Tab (Kelvin 2026-12-11, in place of the rail's 放上线 / 放下线): 天线 ↔ 地线 in the note area and the event area,
+     * and keys placed in the preview go on that line.
+     */
+    void flipLine() {
+        showLine(s.placeLine == Line.UPPER ? Chan.LINE_LOW : Chan.LINE_UP, false);
+        im.toast(s.placeLine == Line.UPPER ? "天线" : "地线");
     }
 
     private void dragPreview(float rx, float ry) {
@@ -1930,6 +2238,9 @@ final class EditorScreen implements CharterApp.View {
                 break;
             case D_KF:
                 kf.drag(rx, ry);
+                break;
+            case D_LINE:
+                lineTo(ry);
                 break;
             default:
         }
@@ -1974,6 +2285,8 @@ final class EditorScreen implements CharterApp.View {
         float db = snapDelta((dist(dNote.line, ry) - dist(dNote.line, py)) / spd());
         // steps along the line by SPOTS (水雷 too since 8.26); all stay within the lanes
         int dl = li >= 0 && dLane >= 0 ? li - dLane : dLaneApplied;
+        int st = laneStep();
+        dl = Math.round(dl / (float) st) * st;
         int count = s.doc.lanes.size();
         for (Doc.DNote n : dSel) {
             Integer o = dLanes.get(n.uid);
@@ -1996,10 +2309,13 @@ final class EditorScreen implements CharterApp.View {
     private void applyMove(float db, int dl, float dx) {
         if (db == dApplied && dl == dLaneApplied && dx == dXApplied) return;
         lazyMark();
+        int st = laneStep();
         for (Doc.DNote n : dSel) {
-            n.retime(db - dApplied);
+            n.shift(db - dApplied);                     // as a whole, absolute events too, as in the note area
             Integer o = dLanes.get(n.uid);
-            if (n.inLane() && o != null && o >= 0) placeAlong(n, o, dFracs.getOrDefault(n.uid, 0f), dl);
+            float f0 = dFracs.getOrDefault(n.uid, 0f);
+            if (snapOn() && dl != 0) f0 = Math.round(f0 * SPOTS / st) * st / (float) SPOTS; // its place, on the grid
+            if (n.inLane() && o != null && o >= 0) placeAlong(n, o, f0, dl);
             Float ox = dXs.get(n.uid);
             if (n.bound != 0 && ox != null) {
                 float lo = -960f, hi = 960f;
@@ -2034,8 +2350,8 @@ final class EditorScreen implements CharterApp.View {
     }
 
     float snapDelta(float d) {
-        float st = step();
-        return st > 0f ? Math.round(d / st) * st : Math.round(d * 1000f) / 1000f;
+        double st = SNAP_STEPS[snapIdx];
+        return st > 0 ? (float) (Math.round(d / st) * st) : Math.round(d * 1000f) / 1000f;
     }
 
     private void lengthTo(float ry) {
@@ -2056,6 +2372,9 @@ final class EditorScreen implements CharterApp.View {
             case D_PLACE:
                 if (im.released) commitPlace();
                 break;
+            case D_PRESS_NOTE:                                  // a click without a drag: the note area follows
+                if (im.released && dNote != null && !full && !adding()) showNoteLine(dNote);
+                break;
             case D_BOX:
                 if (im.released) commitBox();
                 break;
@@ -2070,6 +2389,7 @@ final class EditorScreen implements CharterApp.View {
                 break;
             case D_MOVE:
             case D_LENGTH:
+            case D_LINE:
             case D_TL_MOVE:
             case D_VEIL:
             case D_VEIL_PT:
@@ -2077,6 +2397,14 @@ final class EditorScreen implements CharterApp.View {
                 break;
             case D_KF:
                 kf.release();
+                break;
+            case D_VJ:
+                if (dVj != null) {
+                    s.doc.vjudge.sort((p, q) -> Float.compare(p[0], q[0]));
+                    evIdx = s.doc.vjudge.indexOf(dVj);
+                }
+                dVj = null;
+                if (dMarked) s.changed(false);
                 break;
             default:
         }
@@ -2111,7 +2439,358 @@ final class EditorScreen implements CharterApp.View {
         s.doc.notes.add(n);
         s.select(n, false);
         s.changed(false);
-        insp.tab = Inspector.NOTE;
+        insp.show(Inspector.NOTE);
+    }
+
+    // ================================================================== 写谱 layout (Kelvin 2026-12-10 新制谱器)
+
+    /** Width of the 写谱 layout's note area: 1.5 × the first one's 300 (Kelvin 2026-12-11 「音符区原来的1.5倍差不多了」). */
+    static final float NOTE_W = 450f;
+
+    /**
+     * The 写谱 layout's parts: the line list under the preview, the note area right of it, then the event area to the
+     * window's edge: a group for each line the note area shows (Kelvin 2026-12-11 「左上角的天线/地线toggle控制着右侧怎么
+     * 显示」), 天线 and 地线 first, each as wide as its columns need.
+     */
+    private void parts() {
+        shown.removeIf(c -> c > 0 && !Chan.tide(s.doc.byUid(c)));
+        if (shown.isEmpty()) shown.add(Chan.LINE_LOW);
+        tideNos.clear();
+        float x = PX + PW + 10f, ex = x + NOTE_W + 8f, bottom = TL_TOP - 8f;
+        vTop = PY + 52f;
+        vBot = bottom - 4f;
+        vPlay = vBot - 110f;
+        lines.draw(PX, PY + PH + 40f, PW, bottom - PY - PH - 40f);
+        Doc.DNote key = keyNote();
+        if (key != null && insp.shown && insp.tab == Inspector.NOTE) insp.close();    // the event area shows it
+        if (key == null) {
+            keyPage = 0;
+            if (evOpen && evCode > 0 && s.doc.byUid(evCode) != null && !Chan.tide(s.doc.byUid(evCode))) closeEv();
+        }
+        if (evShown()) insp.evPanel(x, PY, NOTE_W, bottom - PY);
+        else if (keyPage != 0) insp.keyPage(key, x, PY, NOTE_W, bottom - PY);
+        else notesArea.draw(x, PY, NOTE_W, bottom - PY);
+        areasDrawn = 0;
+        if (insp.shown) return;                             // the inspector has the event area's place
+        if (key != null) {                                  // one note: its settings over its own event columns
+            if (eventAreas.isEmpty()) eventAreas.add(new EventArea(this));
+            float kw = Gfx.W - 8f - ex;
+            eventAreas.get(0).draw(key.uid, ex, PY, kw, bottom - PY, Inspector.KEY_HEAD);
+            insp.keyHead(key, ex + 6f, PY + 28f, kw - 12f);
+            if (im.button("key-x", ex + kw - 32f, PY + 3f, 26f, 22f, "×", Im.GHOST, 15)) s.sel.clear();
+            areasDrawn = 1;
+            return;
+        }
+        ArrayList<Integer> codes = new ArrayList<>();
+        if (shown.contains(Chan.LINE_UP)) codes.add(Chan.LINE_UP);
+        if (shown.contains(Chan.LINE_LOW)) codes.add(Chan.LINE_LOW);
+        for (int c : shown) if (c > 0) codes.add(c);
+        while (eventAreas.size() < codes.size()) eventAreas.add(new EventArea(this));
+        int cols = 0;
+        for (int c : codes) cols += Math.max(1, Chan.kinds(s.doc, c).length);
+        float gap = 6f, ew = Gfx.W - 8f - ex - gap * (codes.size() - 1), gx = ex;
+        for (int i = 0; i < codes.size(); i++) {
+            int c = codes.get(i);
+            float w = ew * Math.max(1, Chan.kinds(s.doc, c).length) / cols;
+            eventAreas.get(i).draw(c, gx, PY, w, bottom - PY);
+            gx += w + gap;
+        }
+        areasDrawn = codes.size();
+    }
+
+    /** @return the lines whose event groups were drawn this frame, in order. */
+    int[] areaCodes() {
+        int[] c = new int[areasDrawn];
+        for (int i = 0; i < areasDrawn; i++) c[i] = eventAreas.get(i).code();
+        return c;
+    }
+
+    /** @return the event area group of line {@code code} (the first one if it has none). */
+    EventArea area(int code) {
+        for (EventArea a : eventAreas) if (a.code() == code) return a;
+        return eventAreas.isEmpty() ? new EventArea(this) : eventAreas.get(0);
+    }
+
+    /** @return the y of beat {@code b} in the note and event areas (later beats higher). */
+    float vy(float b) {
+        return vPlay - (b - beat) * vPpb;
+    }
+
+    /** @return the beat at y in the note and event areas. */
+    float vBeat(float y) {
+        return beat + (vPlay - y) / vPpb;
+    }
+
+    /** The wheel over the note or event area: time, or with Ctrl the areas' zoom. */
+    void wheelV() {
+        if (im.ctrl) vPpb = MathUtils.clamp(vPpb * (float) Math.pow(1.2, -im.wheel), 20f, 480f);
+        else wheelTime();
+    }
+
+    /** @return true while keys snap along the line: 轨道 not 任意 and Alt not held. */
+    boolean snapOn() {
+        return SNAP_STEPS[laneSnapIdx] > 0 && !im.alt;
+    }
+
+    /** @return 「天线」, 「地线」, 「浪花 n」 (n counts the 浪花 by beat, from 1) or a key's name and beat. */
+    String lineName(int code) {
+        if (code == Chan.LINE_UP) return "天线";
+        if (code == Chan.LINE_LOW) return "地线";
+        Doc.DNote k = s.doc.byUid(code);
+        if (k != null && !Chan.tide(k)) return k.nameZh() + " · 第 " + Im.fmt(k.judgement) + " 拍";
+        if (!tideNos.containsKey(code)) {
+            ArrayList<Doc.DNote> tides = new ArrayList<>();
+            for (Doc.DNote n : s.doc.notes) if (Chan.tide(n)) tides.add(n);
+            tides.sort((a, b) -> Float.compare(a.judgement, b.judgement));
+            for (int i = 0; i < tides.size(); i++) tideNos.put(tides.get(i).uid, i + 1);
+        }
+        Integer no = tideNos.get(code);
+        return no != null ? "浪花 " + no : "浪花";
+    }
+
+    /**
+     * The note area follows a click in the preview: a 浪花 (Kelvin 2026-12-11: 「点击浪花以后，中间放按键的那一列就自动
+     * 跳转到绑定浪花的模式」) alone, where a click places a key bound to it; a key its line, when not shown yet (a key
+     * on the 浪花 shown stays there).
+     */
+    void showNoteLine(Doc.DNote n) {
+        if (n.bound != 0 && shown.contains(n.bound)) return;
+        int code = Chan.tide(n) ? n.uid : n.line == Line.UPPER ? Chan.LINE_UP : Chan.LINE_LOW;
+        if (!shown.contains(code)) showLine(code, false);
+    }
+
+    /** Shows a line in the note and event areas alone, or (adding) beside the others, three at most. */
+    void showLine(int code, boolean add) {
+        if (!add) {
+            shown.clear();
+            shown.add(code);
+            if (code == Chan.LINE_UP) s.placeLine = Line.UPPER;         // the preview places on the line shown
+            if (code == Chan.LINE_LOW) s.placeLine = Line.LOWER;
+        } else if (shown.contains(code)) {
+            if (shown.size() > 1) shown.remove(Integer.valueOf(code));
+        } else if (shown.size() >= 3) {
+            im.toast("最多同时看 3 条线");
+        } else {
+            shown.add(code);
+        }
+        if (shown.contains(code) && evCode != code) {           // K and 调线 then act on it
+            evCode = code;
+            evIdx = -1;
+        }
+    }
+
+    /** @return the beat the first keyframe of a line holds to: a little past the song and the last note. */
+    float endBeat() {
+        double end = Math.max(s.doc.lastBeat(), s.msToBeat(pb.durationMs()));
+        return (float) Math.ceil(end + 4.0);
+    }
+
+    /** @return the line of the event group last clicked: K and 调线 act on it when no note is selected. */
+    private int evLineCode() {
+        return evCode > 0 && !Chan.tide(s.doc.byUid(evCode)) ? Chan.LINE_LOW : evCode;
+    }
+
+    /** @return true when K would remove a keyframe at the playhead (of the selection, else of the line). */
+    boolean keyHere() {
+        if (!s.sel.isEmpty()) return kf.atKey();
+        int c = evLineCode();
+        if (c > 0) return false;
+        return LineKeys.keyed(c == Chan.LINE_UP ? s.doc.upperEv : s.doc.lowerEv, kf.beat());
+    }
+
+    /**
+     * K: the selected notes' keyframe at the playhead (as before); with nothing selected, the keyframe of the line
+     * the event area shows (Kelvin 2026-12-10, feedback 「上下线平移也可以加个关键帧」), a 浪花 being selected for its own.
+     */
+    void keyframe() {
+        if (!s.sel.isEmpty()) {
+            kf.toggle();
+            return;
+        }
+        int c = evLineCode();
+        if (c > 0) {
+            Doc.DNote t = s.doc.byUid(c);
+            if (t != null) {
+                s.select(t, false);
+                kf.toggle();
+            }
+            return;
+        }
+        int kind = Chan.kinds(s.doc, c)[0];                         // 高度, or the picked lane's own
+        java.util.List<Doc.Ev> list = Chan.list(s.doc, c, kind);
+        float b = kf.beat();
+        if (pb.playing()) {
+            pb.pause();
+            b = snap(b);
+            seekBeat(b);
+        }
+        s.mark();
+        String name = lineName(c);
+        if (LineKeys.keyed(list, b)) {
+            LineKeys.unkey(list, b);
+            im.toast("删掉了" + name + "第 " + Im.fmt(b) + " 拍的关键帧");
+        } else {
+            LineKeys.key(list, Chan.base(s.doc, c, kind), b, endBeat());
+            im.toast(name + "在第 " + Im.fmt(b) + " 拍记了关键帧；走到别的拍按 L 拖线或在「事件」页改数值，就是下一个");
+        }
+        s.changed(false);
+        evCode = c;
+        evKind = kind;
+        evIdx = -1;
+        for (int i = 0; i < list.size() && evIdx < 0; i++) if (Math.abs(list.get(i).start - b) < 0.002f) evIdx = i;
+        pickEv(evIdx);
+        if (evIdx >= 0) openEv();
+        else evOpen = false;
+    }
+
+    /** Sets a field channel's value at the playhead: its keyframe there when it has keyframes, else its base. */
+    void setAtPlayhead(int kind, float v) {
+        java.util.List<Doc.Ev> list = Chan.list(s.doc, 0, kind);
+        if (list == null) return;
+        float base = Chan.base(s.doc, 0, kind);
+        if (kind == Chan.ALPHA) LineKeys.set(list, base, kf.beat(), v, endBeat());     // no base value to change
+        else if (!LineKeys.setAt(list, base, kf.beat(), v, endBeat())) Chan.setBase(s.doc, kind, v);
+    }
+
+    /** Alt + ← / →: 镜头平移 one lane's width to the left or right (Kelvin 2026-12-10), at the playhead. */
+    void panLane(int dir) {
+        LaneLayout lay = pv.engine().layout();
+        int i = lay.indexOf(1);
+        float w = lay.count() > 0 ? lay.width(i >= 0 ? i : 0) : 0f;
+        if (w <= 0f) {
+            w = org.kelvinizer.elements.Lane.DEFAULT_WIDTH * Doc.lineAt(s.doc.laneScaleEv, s.doc.laneScale, beat);
+        }
+        float v = Doc.lineAt(s.doc.cameraFrameEv, s.doc.cameraFrame, kf.beat()) + dir * w;
+        s.mark();
+        boolean keyed = !s.doc.cameraFrameEv.isEmpty();
+        setAtPlayhead(Chan.CAM, v);
+        s.changed(false);
+        im.toast("镜头平移 " + Chan.show(Chan.CAM, v) + "（一条轨道 " + Chan.show(Chan.CAM, w) + "）"
+            + (keyed ? "，记在第 " + Im.fmt(kf.beat()) + " 拍" : "，整首"));
+    }
+
+    /**
+     * T: joins the selected Drags into one 连线 (tether; its first may be a 水滴, 水流 or 浪花 before every Drag), or
+     * takes them out of the one they share.
+     */
+    void tether() {
+        ArrayList<Doc.DNote> drags = new ArrayList<>();
+        Doc.DNote head = null;
+        for (Doc.DNote n : s.selected()) {
+            if (n.type == NoteType.DRAG) drags.add(n);
+            else if ((n.type == NoteType.TAP || n.type == NoteType.HOLD || n.type == NoteType.UNIVERSAL)
+                && (head == null || n.judgement < head.judgement)) head = n;
+        }
+        if (head != null && !drags.isEmpty()) {
+            boolean first = true;
+            for (Doc.DNote n : drags) first &= n.judgement > head.judgement;
+            if (first) drags.add(0, head);
+        }
+        if (drags.size() < 2 && (drags.isEmpty() || drags.get(0).tether == 0)) {
+            im.toast("先选中两个以上的 drag（第一个也可以是水滴、水流或浪花），按 T 连成一串（再按一次断开）");
+            return;
+        }
+        int common = drags.get(0).tether, max = 0;
+        for (Doc.DNote n : drags) if (n.tether != common) common = 0;
+        for (Doc.DNote n : s.doc.notes) max = Math.max(max, n.tether);
+        s.mark();
+        for (Doc.DNote n : drags) n.tether = common > 0 ? 0 : max + 1;
+        s.changed(false);
+        im.toast(common > 0 ? "断开了这 " + drags.size() + " 个键的连线"
+            : "把 " + drags.size() + " 个键连成一串（连线 " + (max + 1) + "）");
+    }
+
+    /**
+     * 属性栏「link」: binds the selected 水滴 and 水流 of each beat into one 绑定多押 (game 8.45, chart key {@code link}),
+     * or unbinds them when they are all bound already (Kelvin 2026-12-10).
+     */
+    void link() {
+        java.util.TreeMap<Long, ArrayList<Doc.DNote>> beats = new java.util.TreeMap<>();
+        boolean allBound = true;
+        int max = 0;
+        for (Doc.DNote n : s.selected()) {
+            if (n.type != NoteType.TAP && n.type != NoteType.HOLD) continue;
+            beats.computeIfAbsent((long) Math.round(n.judgement * 1000.0), k -> new ArrayList<>()).add(n);
+            allBound &= n.link > 0;
+        }
+        beats.values().removeIf(l -> l.size() < 2);
+        if (beats.isEmpty()) {
+            im.toast("先选中同一拍的两个以上水滴或水流，再点 link（都已绑定时再点一次解开）");
+            return;
+        }
+        for (Doc.DNote n : s.doc.notes) max = Math.max(max, n.link);
+        s.mark();
+        int count = 0;
+        for (ArrayList<Doc.DNote> l : beats.values()) {
+            if (!allBound) max++;
+            for (Doc.DNote n : l) n.link = allBound ? 0 : max;
+            count += l.size();
+        }
+        s.changed(false);
+        im.toast(allBound ? "解开了 " + count + " 个键的绑定多押"
+            : "把 " + count + " 个键绑成 " + beats.size() + " 组多押（link）");
+    }
+
+    /** {@link #keySpot}, on the 轨道 grid. */
+    private int spot(LaneLayout lay, float rx) {
+        int q = keySpot(lay, rx);
+        return q < 0 ? q : onGrid(q, laneStep(), Math.max(0, lay.indexOf(1)) * SPOTS, (lay.count() - 1) * SPOTS);
+    }
+
+    /** 调线模式: a press on (or near) the 上线 or 下线 grabs it (with a lane picked, that lane's stretch of it). */
+    private boolean pressLine() {
+        float up = Math.abs(uy(grabY(Line.UPPER)) - im.my), low = Math.abs(uy(grabY(Line.LOWER)) - im.my);
+        if (Math.min(up, low) > 14f) return false;
+        boolean lane = Chan.lane(s.doc) != null;
+        dLineKind = up <= low ? (lane ? Chan.LIFT_UP : Chan.UP) : lane ? Chan.LIFT_LOW : Chan.LOW;
+        drag = D_LINE;
+        return true;
+    }
+
+    /** @return world x range of the picked lane ({@link Chan#lane}) in the preview now, null for 母线 or off screen. */
+    float[] laneSpan() {
+        if (Chan.lane(s.doc) == null) return null;
+        LaneLayout lay = pv.engine().layout();
+        for (int i = 0; i < lay.count(); i++) {
+            if (lay.active(i) && lay.idAt(i) == Chan.lane) return new float[]{lay.left(i), lay.right(i)};
+        }
+        return null;
+    }
+
+    /** @return world y of what 调线 drags on {@code line}: the picked lane's stretch, else the line at the middle. */
+    float grabY(Line line) {
+        GameEngine e = pv.engine();
+        float[] sp = laneSpan();
+        return sp != null ? e.lineYAt(line, (sp[0] + sp[1]) * 0.5f) : e.lineY(line);
+    }
+
+    /** 调线模式: the grabbed line or lane stretch follows the pointer (whole 0.5 % steps while 吸附轨道 is on). */
+    private void lineTo(float ry) {
+        float v = Field.refY(ry);
+        if (Chan.lift(dLineKind)) {                                 // a lane's own height: over the shared line
+            int m = dLineKind == Chan.LIFT_UP ? Chan.UP : Chan.LOW;
+            v -= LineKeys.valueAt(Chan.list(s.doc, 0, m), Chan.base(s.doc, 0, m), kf.beat());
+        }
+        v = snapOn() ? Math.round(v / 6f) * 6f : Math.round(v);
+        java.util.List<Doc.Ev> list = Chan.list(s.doc, 0, dLineKind);
+        if (list == null || v == LineKeys.valueAt(list, Chan.base(s.doc, 0, dLineKind), kf.beat())) return;
+        lazyMark();
+        setAtPlayhead(dLineKind, v);
+        s.changed(true);
+    }
+
+    /** 调线模式: a grip at both ends of each line (or of the picked lane's stretch), the one under the pointer lit. */
+    private void lineHandles() {
+        float[] sp = laneSpan();
+        float x0 = sp != null ? Math.max(PX, ux(sp[0])) : PX, x1 = sp != null ? Math.min(PX + PW, ux(sp[1])) : PX + PW;
+        float[] ys = {uy(grabY(Line.UPPER)), uy(grabY(Line.LOWER))};
+        for (float y : ys) {
+            boolean hot = Math.abs(im.my - y) < 14f && im.hover(PX, PY, PW, PH);
+            if (hot && drag == D_NONE) im.cursor(Cursor.SystemCursor.VerticalResize);
+            if (hot || drag == D_LINE) g.rect(x0, y - 3f, x1 - x0, 6f, Gfx.SYNC, hot ? 0.25f : 0.1f);
+            g.circle(x0 + 16f, y, 6f, 2f, Gfx.SYNC);
+            g.circle(x1 - 16f, y, 6f, 2f, Gfx.SYNC);
+        }
     }
 
     // ================================================================== timeline
@@ -2158,13 +2837,20 @@ final class EditorScreen implements CharterApp.View {
     }
 
     private void timeline() {
-        g.rect(64f, TL_TOP, TR - 64f, TL_BOTTOM - TL_TOP, Gfx.BAR2);
-        g.line(64f, TL_TOP, TR, TL_TOP, 1f, Gfx.LINE);
+        float edge = big ? TR : Gfx.W;
+        g.rect(64f, TL_TOP, edge - 64f, TL_BOTTOM - TL_TOP, Gfx.BAR2);
+        g.line(64f, TL_TOP, edge, TL_TOP, 1f, Gfx.LINE);
         g.text("音频", 76f, R_AUDIO + 15f, 13, Gfx.INK3);
         g.text("上线", 76f, R_UP + R_UP_H * 0.5f, 13, Gfx.INK1);
         g.text("下线", 76f, R_LOW + R_LOW_H * 0.5f, 13, Gfx.GND);
         boolean kfRow = kf.active();                             // the selected notes' keyframes take the 场地 row
-        g.text(kfRow ? "关键帧" : "场地", 76f, R_FIELD + R_FIELD_H * 0.5f, 13, kfRow ? Gfx.SYNC : Gfx.INK3);
+        // 写谱 layout: the 场地 row holds 垂判 (Kelvin 2026-12-10); the line events are in the event area
+        String fieldName = kfRow ? "关键帧" : big ? "场地" : "垂判";
+        g.text(fieldName, 76f, R_FIELD + R_FIELD_H * 0.5f, 13, kfRow ? Gfx.SYNC : big ? Gfx.INK3 : Chan.VJ_INK);
+        if (!big) {
+            g.text("缩放", 76f, R_SCALE + R_FIELD_H * 0.5f, 13, Chan.color(Chan.SCALE));
+            g.text("镜头", 76f, R_CAM + R_FIELD_H * 0.5f, 13, Chan.color(Chan.CAM));
+        }
         if (TAB) zoomButtons();
         g.rect(TX, R_UP, TW, R_UP_H, Gfx.ITEM, 0.45f);
         g.rect(TX, R_LOW, TW, R_LOW_H, Gfx.ITEM, 0.45f);
@@ -2250,18 +2936,23 @@ final class EditorScreen implements CharterApp.View {
         bars.clear();
         Doc d = s.doc;
         if (kfRow) kf.row(R_FIELD, R_FIELD_H);
+        else if (!big) vjRow();
         for (Doc.DLane l : d.lanes) {
-            if (kfRow) break;
+            if (kfRow || !big) break;
             if (s.laneSel != Session.NO_LANE && l.id != s.laneSel) continue;
-            for (Doc.Ev ev : l.widthEv) fieldBar(ev, "宽 " + laneName(l.id), l.id);
-            for (Doc.Ev ev : l.opacityEv) fieldBar(ev, "透 " + laneName(l.id), l.id);
-            if (l.insert != null) fieldBar(l.insert, "插入 " + laneName(l.id), l.id);
-            if (l.delete != null) fieldBar(l.delete, "删除 " + laneName(l.id), l.id);
+            for (Doc.Ev ev : l.widthEv) fieldBar(ev, "宽 " + laneName(l.id), l.id, R_FIELD);
+            for (Doc.Ev ev : l.opacityEv) fieldBar(ev, "透 " + laneName(l.id), l.id, R_FIELD);
+            if (l.insert != null) fieldBar(l.insert, "插入 " + laneName(l.id), l.id, R_FIELD);
+            if (l.delete != null) fieldBar(l.delete, "删除 " + laneName(l.id), l.id, R_FIELD);
         }
         String[] ln = {"上线", "下线", "镜头", "缩放"};
         ArrayList<java.util.List<Doc.Ev>> lists = Checks.lineLists(d);
-        for (int i = 0; i < lists.size() && !kfRow; i++) {
-            for (Doc.Ev ev : lists.get(i)) fieldBar(ev, ln[i], LINE_BAR - i);
+        for (int i = 0; i < lists.size() && !kfRow && big; i++) {
+            for (Doc.Ev ev : lists.get(i)) fieldBar(ev, ln[i], LINE_BAR - i, R_FIELD);
+        }
+        if (!big) {                                       // 写谱: one row each (Kelvin 2026-12-10: 「不要叠在一起」)
+            for (Doc.Ev ev : lists.get(3)) fieldBar(ev, "缩放", LINE_BAR - 3, R_SCALE);
+            for (Doc.Ev ev : lists.get(2)) fieldBar(ev, "镜头", LINE_BAR - 2, R_CAM);
         }
 
         // tempo markers
@@ -2290,12 +2981,12 @@ final class EditorScreen implements CharterApp.View {
         timelineInput();
     }
 
-    private void fieldBar(Doc.Ev ev, String label, int id) {
+    private void fieldBar(Doc.Ev ev, String label, int id, float row) {
         float x0 = bx(ev.start), x1 = Math.max(bx(ev.end), x0 + 3f);
         if (x1 < TX || x0 > TR) return;
-        g.rrect(x0, R_FIELD + 4f, x1 - x0, R_FIELD_H - 8f, 3f, Gfx.FX, 0.45f);
-        if (x1 - x0 > 36f) g.text(label, Math.max(x0, TX) + 5f, R_FIELD + R_FIELD_H * 0.5f, 10, Gfx.INK1);
-        bars.add(new float[]{x0, x1, id});
+        g.rrect(x0, row + 4f, x1 - x0, R_FIELD_H - 8f, 3f, Gfx.FX, 0.45f);
+        if (x1 - x0 > 36f) g.text(label, Math.max(x0, TX) + 5f, row + R_FIELD_H * 0.5f, 10, Gfx.INK1);
+        bars.add(new float[]{x0, x1, id, row});
     }
 
     private void timelineInput() {
@@ -2304,11 +2995,24 @@ final class EditorScreen implements CharterApp.View {
         if (in && im.wheel != 0f) wheelTime();
         boolean onEdge = drag == D_NONE && in && im.my < R_UP - 2f && pvEdge(im.mx) != D_NONE;
         if (onEdge || drag == D_PV_START || drag == D_PV_END) im.cursor(Cursor.SystemCursor.HorizontalResize);
+        boolean onVj = !big && !kf.active() && in && im.my >= R_FIELD && im.my < R_FIELD + R_FIELD_H + 1f;
+        if (drag == D_VJ || onVj && drag == D_NONE && vjAt(im.mx) >= 0) {
+            im.cursor(Cursor.SystemCursor.HorizontalResize);
+        }
+        if (onVj && im.rightPressed && drag == D_NONE) {                  // right-click deletes a 垂判 switch
+            int j = vjAt(im.mx);
+            if (j >= 0) {
+                s.mark();
+                s.doc.vjudge.remove(j);
+                evIdx = -1;
+                s.changed(false);
+            }
+        }
         if (in && im.pressed && drag == D_NONE && !im.popupOpen()) {
             float my = im.my;
             dMarked = false;
             if (my < R_AUDIO + 14f && hitTempo(im.mx)) {
-                insp.tab = Inspector.CHART;
+                insp.show(Inspector.CHART);
             } else if (onEdge) {
                 drag = pvEdge(im.mx);
                 dPv0 = pvBeat(false);
@@ -2326,22 +3030,24 @@ final class EditorScreen implements CharterApp.View {
                 if (hit != null) {
                     if (adding()) s.select(hit, true);
                     else if (!s.sel.contains(hit.uid)) s.select(hit, false);
-                    insp.tab = Inspector.NOTE;
+                    insp.show(Inspector.NOTE);
                     drag = D_TL_PRESS;
                     dNote = hit;
                 } else {
                     if (!adding()) s.sel.clear();
                     drag = D_BOX;
                 }
-            } else if (kf.active() && kf.pressRow(im.mx)) {
+            } else if (kf.active() && my < R_FIELD + R_FIELD_H + 1f && kf.pressRow(im.mx)) {
                 drag = D_KF;
+            } else if (!big && !kf.active() && my < R_FIELD + R_FIELD_H + 1f) {
+                vjPress();
             } else {
                 drag = D_SEEK;
                 for (float[] b : bars) {
-                    if (im.mx >= b[0] - 2f && im.mx <= b[1] + 2f) {
+                    if (im.mx >= b[0] - 2f && im.mx <= b[1] + 2f && my >= b[3] && my < b[3] + R_FIELD_H + 2f) {
                         int id = (int) b[2];
                         if (id > LINE_BAR) s.laneSel = id;
-                        insp.tab = Inspector.FIELD;
+                        insp.show(Inspector.FIELD);
                         insp.openLine(id);
                         drag = D_NONE;
                         break;
@@ -2384,7 +3090,106 @@ final class EditorScreen implements CharterApp.View {
             applyMove(snapDelta((float) (beatAtX(im.mx) - beatAtX(im.pressX))), 0);
         } else if (drag == D_KF) {
             kf.dragRow(im.mx);
+        } else if (drag == D_VJ) {
+            float nb = snap((float) beatAtX(Math.max(TX, Math.min(TR, im.mx))));
+            if (dVj != null && nb != dVj[0]) {
+                lazyMark();
+                dVj[0] = nb;
+                s.changed(true);
+            }
         }
+    }
+
+    // ================================================================== 垂判 row (写谱 layout, Kelvin 2026-12-10)
+
+    /**
+     * 写谱排版底部的「垂判」一行（原来的「场地」行）：粉色是垂判的时段，暗的是无垂判，每个切换点一个把手；细虚线是提前
+     * 1 秒出箭头的地方。
+     * The 写谱 layout's 垂判 row (where 场地 is): pink while 垂判 is on, dim while it is off, a handle per switch and
+     * a dashed tick 1 s before it (where the arrows show).
+     */
+    private void vjRow() {
+        List<float[]> vj = s.doc.vjudge;
+        float top = R_FIELD + 4f, h = R_FIELD_H - 8f, mid = R_FIELD + R_FIELD_H * 0.5f;
+        for (int j = -1; j < vj.size(); j++) {
+            boolean on = j < 0 || vj.get(j)[1] > 0.5f;                  // 垂判 before the first switch
+            float x0 = j >= 0 ? Math.max(TX, bx(vj.get(j)[0])) : TX;
+            float x1 = j + 1 < vj.size() ? Math.min(TR, bx(vj.get(j + 1)[0])) : TR;
+            if (x1 <= x0) continue;
+            g.rect(x0, top, x1 - x0, h, on ? Chan.VJ_INK : Gfx.INK3, on ? 0.45f : 0.12f);
+            if (x1 - x0 > 48f) g.text(on ? "垂判" : "无垂判", x0 + 9f, mid, 10, on ? Gfx.INK1 : Gfx.INK2);
+        }
+        for (int j = 0; j < vj.size(); j++) {
+            float[] v = vj.get(j);
+            boolean sel = evKind == Chan.VJ && evIdx == j;
+            float x = bx(v[0]), wx = bx((float) s.msToBeat(s.beatToMs(v[0]) - 1000.0));
+            if (wx > TX && wx < TR) g.dashed(wx, R_FIELD + 2f, wx, R_FIELD + R_FIELD_H - 2f, 1f, 3f, Chan.VJ_INK, 0.8f);
+            if (x < TX - 6f || x > TR + 6f) continue;
+            Color c = sel ? Gfx.SYNC : v[1] > 0.5f ? Chan.VJ_INK : Gfx.INK2;
+            g.rrect(x - 3f, R_FIELD + 1f, 6f, R_FIELD_H - 2f, 2f, c);
+            if (sel) g.stroke(x - 5f, R_FIELD, 10f, R_FIELD_H, 2f, 1.5f, Color.WHITE);
+        }
+    }
+
+    /** @return the switch whose handle is under {@code mx} in the 垂判 row, or -1. */
+    private int vjAt(float mx) {
+        List<float[]> vj = s.doc.vjudge;
+        int best = -1;
+        float bd = 7f * TOUCH;
+        for (int j = 0; j < vj.size(); j++) {
+            float dd = Math.abs(mx - bx(vj.get(j)[0]));
+            if (dd < bd) {
+                bd = dd;
+                best = j;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * A press in the 垂判 row: picks a switch (a drag moves it), or seeks; a second press soon after adds a switch to
+     * the other state from that beat.
+     */
+    private void vjPress() {
+        int j = vjAt(im.mx);
+        long now = com.badlogic.gdx.utils.TimeUtils.millis();
+        boolean twice = now - vjClick < 400 && Math.abs(im.mx - vjClickX) < 6f;
+        vjClick = now;
+        vjClickX = im.mx;
+        if (j >= 0) {
+            evKind = Chan.VJ;
+            evIdx = j;
+            insp.show(Inspector.FIELD);
+            dVj = s.doc.vjudge.get(j);
+            drag = D_VJ;
+        } else if (twice) {
+            vjToggle(snap((float) beatAtX(im.mx)));
+        } else {
+            drag = D_SEEK;
+        }
+    }
+
+    /** Adds a switch at beat {@code b} to the state that is not on there (垂判 is on before the first switch). */
+    void vjToggle(float b) {
+        boolean on = true;
+        for (float[] v : s.doc.vjudge) {
+            if (v[0] > b) break;
+            on = v[1] > 0.5f;
+        }
+        vjAdd(b, !on);
+    }
+
+    /** Adds a switch to 垂判 ({@code on}) or 无垂判 from beat {@code b} and picks it. */
+    void vjAdd(float b, boolean on) {
+        s.mark();
+        float[] v = {b, on ? 1f : 0f};
+        s.doc.vjudge.add(v);
+        s.doc.vjudge.sort((p, q) -> Float.compare(p[0], q[0]));
+        evKind = Chan.VJ;
+        evIdx = s.doc.vjudge.indexOf(v);
+        insp.show(Inspector.FIELD);
+        s.changed(false);
+        im.toast("第 " + Im.fmt(b) + " 拍起" + (on ? "垂判" : "无垂判"));
     }
 
     /**
@@ -2422,6 +3227,7 @@ final class EditorScreen implements CharterApp.View {
             }
             if (hit) s.sel.add(n.uid);
         }
+        if (!s.sel.isEmpty()) insp.show(Inspector.NOTE);          // as a pick: its properties take the event area
     }
 
     // ================================================================== bars
@@ -2442,16 +3248,24 @@ final class EditorScreen implements CharterApp.View {
         g.rrect(x, 17f, bw, 22f, 4f, dc, 0.14f);
         g.stroke(x, 17f, bw, 22f, 4f, 1.6f, dc);
         g.text(dl, x + bw * 0.5f, 28f, 13, Gfx.INK1, 1);
-        if (!TAB) g.text(s.file.name(), x + bw + 12f, 28f, 13, Gfx.INK3);
+        if (!big) {                                         // 写谱: the floating inspector's 谱面 page in place of the file
+            boolean on = insp.shown && insp.tab == Inspector.CHART;
+            if (im.button("chart-info", x + bw + 12f, 13f, 86f, 30f, "谱面信息", on ? Im.ON : Im.NORMAL, 12)) {
+                setFull(false);
+                panel(Inspector.CHART);
+            }
+        } else if (!TAB) {
+            g.text(s.file.name(), x + bw + 12f, 28f, 13, Gfx.INK3);
+        }
 
-        float rx = TAB ? 436f : 657f, px = rx + (TAB ? 46f : 48f), pw = TAB ? 52f : 46f;
+        float rx = TAB ? 436f : 627f, px = rx + (TAB ? 46f : 48f), pw = TAB ? 52f : 46f;
         if (im.button("rew", rx, by, bh, bh, "", Im.NORMAL)) pb.seek(0);
         g.rewindIcon(rx + bh * 0.5f, 28f, 6f, Gfx.INK1);
         if (im.button("play", px, by, pw, bh, "", Im.PRIMARY)) pb.toggle();
         g.playIcon(px + pw * 0.5f, 28f, 8f, pb.playing(), Gfx.PRI_INK);
-        float tx0 = TAB ? 548f : 771f, tx = tx0 + g.text(fmtTime(pb.pos()), tx0, 28f, 18, Gfx.INK1);
+        float tx0 = TAB ? 548f : 741f, tx = tx0 + g.text(fmtTime(pb.pos()), tx0, 28f, 18, Gfx.INK1);
         g.text("/ " + fmtTime(pb.durationMs()), tx + 12f, 28f, 14, Gfx.INK3);
-        float bx = TAB ? 736f : 997f;
+        float bx = TAB ? 736f : 967f;
         g.line(bx, 14f, bx, 42f, 1f, Gfx.LINE);
         g.text("拍", bx + (TAB ? 12f : 14f), 28f, 12, Gfx.INK3);
         g.text(String.format(Locale.ROOT, "%.2f", beat), bx + (TAB ? 32f : 40f), 28f, 16, Gfx.INK1);
@@ -2459,28 +3273,33 @@ final class EditorScreen implements CharterApp.View {
         g.text(Im.fmt(s.doc.bpmAt(beat)), bx + (TAB ? 122f : 158f), 28f, 16, Gfx.BPM);
 
         if (!TAB) {                                             // 关键帧 (K): record one at the playhead, or remove it
-            boolean there = kf.atKey();
-            if (im.button("kf", 1214f, 13f, 110f, 30f, there ? "◆− 关键帧 K" : "◇+ 关键帧 K",
-                there ? Im.ON : Im.NORMAL, 12)) kf.toggle();
+            boolean there = keyHere();
+            if (im.button("kf", 1180f, 13f, 96f, 30f, there ? "◆− 关键帧 K" : "◇+ 关键帧 K",
+                there ? Im.ON : Im.NORMAL, 12)) keyframe();
         }
-        if (!TAB && im.button("reload", 1336f, 13f, 100f, 30f, "重新载入", Im.NORMAL, 12)) reloadButton();
-        float sn = TAB ? 906f : 1456f; // 吸附 … 未保存 keep the desktop's spacing
-        g.text("吸附", sn, 28f, 12, Gfx.INK3);
+        if (!TAB && im.button("reload", 1284f, 13f, 72f, 30f, "重新载入", Im.NORMAL, 12)) reloadButton();
+        float sn = TAB ? 906f : 1368f; // 吸附 … 未保存 keep the desktop's spacing
+        g.text("拍数", sn, 28f, 12, Gfx.INK3);
         snapIdx = im.dropdown("snap", sn + 30f + (TAB ? 0f : 8f), dy, 58f, dh, SNAP_LABELS[snapIdx], SNAP_LABELS,
             snapIdx);
-        float sp0 = TAB ? 1006f : 1564f;
+        if (!TAB) {                                     // 轨道 snap (A), off the rail since 2026-12-11 (Kelvin)
+            g.text("轨道", 1474f, 28f, 12, Gfx.INK3);
+            laneSnapIdx = im.dropdown("lane-snap", 1512f, dy, 58f, dh, SNAP_LABELS[laneSnapIdx], SNAP_LABELS,
+                laneSnapIdx);
+        }
+        float sp0 = TAB ? 1006f : 1586f;
         g.text("速度", sp0, 28f, 12, Gfx.INK3);
-        int sp = im.dropdown("speed", sp0 + 30f + (TAB ? 0f : 8f), dy, 70f, dh, SPEED_LABELS[speedIdx], SPEED_LABELS,
-            speedIdx);
+        int sp = im.dropdown("speed", sp0 + 30f + (TAB ? 0f : 8f), dy, TAB ? 70f : 64f, dh, SPEED_LABELS[speedIdx],
+            SPEED_LABELS, speedIdx);
         if (sp != speedIdx) {
             speedIdx = sp;
             pb.setSpeed(SPEEDS[sp]);
         }
-        float wx = TAB ? 1116f : 1683f;
+        float wx = TAB ? 1116f : 1700f;
         g.line(wx, 14f, wx, 42f, 1f, Gfx.LINE);
         String w = checks.problems > 0 ? "⚠ " + checks.problems : "✓";
         Color wc = checks.problems > 0 ? Gfx.SYNC : Gfx.OK;
-        if (im.click("warn", wx + 9f, 14f, g.width(w, 13) + 12f, 28f)) insp.tab = Inspector.CHART;
+        if (im.click("warn", wx + 9f, 14f, g.width(w, 13) + 12f, 28f)) insp.show(Inspector.CHART);
         if (im.hover(wx + 9f, 14f, g.width(w, 13) + 12f, 28f)) im.cursor(Cursor.SystemCursor.Hand);
         g.text(w, wx + 15f, 28f, 13, wc);
         Color sc = s.dirty ? Gfx.SYNC : Gfx.OK;
@@ -2490,9 +3309,9 @@ final class EditorScreen implements CharterApp.View {
             if (im.button("save", Gfx.W - 108f, by, 96f, bh, "保存", Im.NORMAL, 15)) save(null);
             return;
         }
-        if (im.button("save", 1800f, 11f, 104f, 34f, "", Im.NORMAL)) save(null);
-        g.text("保存", 1813f, 28f, 14, Gfx.INK1);
-        g.text("Ctrl+S", 1892f, 28f, 11, Gfx.INK3, 2);
+        if (im.button("save", 1808f, 11f, 96f, 34f, "", Im.NORMAL)) save(null);
+        g.text("保存", 1818f, 28f, 14, Gfx.INK1);
+        g.text("Ctrl+S", 1894f, 28f, 11, Gfx.INK3, 2);
     }
 
     private void rail() {
@@ -2515,10 +3334,50 @@ final class EditorScreen implements CharterApp.View {
         g.line(14f, 116f, 50f, 116f, 1f, Gfx.LINE);
         g.line(14f, 561f, 50f, 561f, 1f, Gfx.LINE);
         g.line(14f, 669f, 50f, 669f, 1f, Gfx.LINE);
-        boolean up = s.placeLine == Line.UPPER;
-        if (im.click("rail-line", 6f, 676f, 52f, 36f)) s.placeLine = up ? Line.LOWER : Line.UPPER;
-        g.text(up ? "放上线" : "放下线", 32f, 686f, 11, up ? Gfx.INK1 : Gfx.GND, 1);
-        g.text(TAB ? "点这里换" : "Tab", 32f, 702f, 10, Gfx.INK3, 1);
+        if (TAB) {                                          // the tablet has no Tab key
+            boolean up = s.placeLine == Line.UPPER;
+            if (im.click("rail-line", 6f, 676f, 52f, 36f)) s.placeLine = up ? Line.LOWER : Line.UPPER;
+            g.text(up ? "放上线" : "放下线", 32f, 686f, 11, up ? Gfx.INK1 : Gfx.GND, 1);
+            g.text("点这里换", 32f, 702f, 10, Gfx.INK3, 1);
+            return;
+        }
+        fieldButton(676f);
+        if (railToggle(1, 728f, "调线", "L", lineMode)) lineMode = !lineMode;
+        if (railToggle(2, 780f, "大预览", "P", full)) setFull(!full);
+    }
+
+    /** The rail's 场地 (Kelvin 2026-12-11, where 吸附轨道 was): opens the 场地 page, or closes it in the 写谱 layout. */
+    private void fieldButton(float y) {
+        boolean on = insp.visible() && insp.tab == Inspector.FIELD, hv = im.hover(6f, y, 52f, 46f);
+        if (on) g.box(6f, y, 52f, 46f, 8f, Gfx.SEL, Gfx.GND);
+        else if (hv) g.rrect(6f, y, 52f, 46f, 8f, Gfx.BTN);
+        Color c = on ? Gfx.GND : Gfx.INK2;                  // a little field: three lanes over a judgement line
+        for (int i = -1; i <= 1; i++) g.line(32f + i * 8f, y + 6f, 32f + i * 8f, y + 22f, 1.5f, c);
+        g.line(20f, y + 18f, 44f, y + 18f, 2f, c);
+        g.text("场地", 32f, y + 34f, 11, on ? Gfx.INK1 : Gfx.INK2, 1);
+        if (hv) im.cursor(Cursor.SystemCursor.Hand);
+        if (!im.click("rail-field", 6f, y, 52f, 46f)) return;
+        if (full) setFull(false);
+        if (big || !insp.visible()) insp.show(Inspector.FIELD);
+        else panel(Inspector.FIELD);
+    }
+
+    /** Opens the floating inspector on tab {@code t}, or closes it when it is already there. */
+    private void panel(int t) {
+        if (insp.shown && insp.tab == t) insp.close();
+        else insp.show(t);
+    }
+
+    /** A switch on the rail under the tools: its name, key and state. @return true when clicked */
+    private boolean railToggle(int i, float y, String name, String key, boolean on) {
+        boolean hv = im.hover(6f, y, 52f, 46f);
+        if (on) g.box(6f, y, 52f, 46f, 8f, Gfx.SEL, Gfx.GND);
+        else if (hv) g.rrect(6f, y, 52f, 46f, 8f, Gfx.BTN);
+        g.text(on ? "✓" : "×", 32f, y + 15f, 13, on ? Gfx.OK : Gfx.INK3, 1);
+        g.text(name, 32f, y + 34f, name.length() > 3 ? 9 : 11, on ? Gfx.INK1 : Gfx.INK2, 1);
+        g.text(key, 52f, y + 8f, 9, Gfx.INK3, 1);
+        if (hv) im.cursor(Cursor.SystemCursor.Hand);
+        return im.click(new Im.Pair("rail-t", i), 6f, y, 52f, 46f);
     }
 
     /**
@@ -2570,7 +3429,7 @@ final class EditorScreen implements CharterApp.View {
                 g.rect(cx - 12f, cy - 3f, 24f, 6f, Gfx.GND);
                 g.rect(cx - 12f, cy - 4f, 24f, 1.5f, Color.WHITE);
                 break;
-            case T_DRAG:                                            // the light purple pill with its diamond
+            case T_DRAG:                                            // the yellow pill with its diamond
                 g.rrect(cx - 12f, cy - 4f, 24f, 8f, 4f, DRAG_INK);
                 g.tri(cx - 4f, cy, cx, cy - 4f, cx + 4f, cy, Color.WHITE, 1f);
                 g.tri(cx - 4f, cy, cx, cy + 4f, cx + 4f, cy, Color.WHITE, 1f);
@@ -2617,8 +3476,9 @@ final class EditorScreen implements CharterApp.View {
     }
 
     private void statusBar() {
-        g.rect(65f, TL_BOTTOM, TR - 65f, Gfx.H - TL_BOTTOM, Gfx.BAR);
-        g.line(64f, TL_BOTTOM, TR, TL_BOTTOM, 1f, Gfx.LINE2);
+        float edge = big ? TR : Gfx.W;
+        g.rect(65f, TL_BOTTOM, edge - 65f, Gfx.H - TL_BOTTOM, Gfx.BAR);
+        g.line(64f, TL_BOTTOM, edge, TL_BOTTOM, 1f, Gfx.LINE2);
         float x = 80f;
         x = keycap(x, "空格", "播放");
         x = keycap(x, "点击", "放置");

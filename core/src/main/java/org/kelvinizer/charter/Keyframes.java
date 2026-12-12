@@ -28,6 +28,8 @@ import java.util.TreeSet;
 final class Keyframes {
     /** The channels a keyframe holds; K records the first three, 透明 is recorded when its value is typed. */
     static final int POS = 0, OFF = 1, ROT = 2, ALPHA = 3, CHANNELS = 4;
+    /** A held note's 尾长 events: a column of its own in the event area, never keyed by K (past {@link #CHANNELS}). */
+    static final int HEIGHT = 4;
     static final String[] NAMES = {"位置", "横移", "旋转", "透明"};
     /** The easing tiles: the exponent of the span after a keyframe, and their names. */
     static final float[] EASES = {0.33f, 0.5f, 1f, 2f, 3f};
@@ -44,6 +46,7 @@ final class Keyframes {
             case POS: return n.move;
             case OFF: return n.offEv;
             case ROT: return n.rot;
+            case HEIGHT: return n.heightEv;
             default: return n.alpha;
         }
     }
@@ -59,6 +62,7 @@ final class Keyframes {
             case POS: return Doc.SPAWN;
             case OFF: return n.offsetX;
             case ROT: return 0f;
+            case HEIGHT: return n.height;
             default: return 1f;
         }
     }
@@ -329,7 +333,7 @@ final class Keyframes {
             ed.seekBeat(b);
         }
         on = true;
-        ed.insp.tab = Inspector.NOTE;
+        ed.insp.show(Inspector.NOTE);
         boolean there = false;
         for (Doc.DNote n : sel) there |= keyedAt(n, b);
         ed.s.mark();

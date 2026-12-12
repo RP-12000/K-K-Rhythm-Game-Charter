@@ -75,7 +75,7 @@ configure(subprojects.findAll { it.name != 'android' }) {
 
 subprojects {
   version = "$projectVersion"
-  ext.appName = 'K & K Rhythm Game Charter'
+  ext.appName = 'K & K Rhythm Game Charter Next'
   repositories {
     mavenCentral()
     // You may want to remove the following line if you have errors downloading dependencies.

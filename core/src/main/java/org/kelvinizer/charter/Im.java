@@ -263,6 +263,11 @@ public final class Im extends InputAdapter {
         if (inside(x, y, w, h)) blocked = true;
     }
 
+    /** Ends {@link #block}: a panel drawn now takes the mouse again (a modal or an open dropdown still holds it). */
+    public void unblock() {
+        blocked = modal != null || (popupId != null && popupRect.contains(mx, my));
+    }
+
     public boolean modalOpen() {
         return modal != null;
     }

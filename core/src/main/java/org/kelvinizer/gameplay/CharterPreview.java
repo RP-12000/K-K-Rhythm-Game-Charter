@@ -46,6 +46,8 @@ public final class CharterPreview {
     private static final float PAUSE_ROOM = 4f;
 
     private final Draw draw;
+    /** 垂判 / 无垂判 warning arrows, as the game draws them (Charter Next 2026-12-11). */
+    private final VJudgeArrows vjArrows = new VJudgeArrows();
     private final FieldRenderer field;
     private final NoteRenderer notes;
     private final TrailRenderer trails;
@@ -406,6 +408,7 @@ public final class CharterPreview {
         field.drawLines(engine, runTime, running() ? introT : 1f);
         notes.drawBands(engine, runTime);
         trails.draw(engine);
+        notes.drawTethers(engine); // the game's tether lines between DRAGs (Charter Next 2026-12-11)
         notes.draw(engine, runTime);
         if (veiled) {
             LaneLayout lay = engine.layout();
@@ -425,6 +428,7 @@ public final class CharterPreview {
         batch.setBlendFunction(GL20.GL_SRC_ALPHA, GL20.GL_ONE);
         field.drawAdditive(engine, runTime, live ? engine.scores().combo() : 0, live ? beatPulse() : 0f);
         notes.drawGlows();
+        vjArrows.draw(draw, engine);
         if (live) {
             feedback.drawAdditive(runTime);
             if (running()) run.drawBurst(batch, engine.judgeMs(), runEndMs);

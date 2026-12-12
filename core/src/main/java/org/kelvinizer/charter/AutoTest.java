@@ -39,6 +39,7 @@ final class AutoTest {
     AutoTest(CharterApp app, String dir) {
         this.app = app;
         this.dir = dir;
+        EditorScreen.layout(true);                              // this test clicks the big-preview layout
     }
 
     private EditorScreen ed() {

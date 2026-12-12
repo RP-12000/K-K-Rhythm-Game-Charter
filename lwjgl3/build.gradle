@@ -66,6 +66,15 @@ run {
   if (os.contains('mac')) jvmArgs += "-XstartOnFirstThread"
 }
 
+// the game's note texture pack (assets/skins), copied before each run so the preview draws notes as the game does
+// (Kelvin 2026-12-10: 「实机画面的材质包好像还不是正确的」)
+tasks.register('gameSkins', Copy) {
+  from(new File(gameDir, 'assets/skins'))
+  into(rootProject.file('assets/skins'))
+}
+// processResources reads assets/ too, so it waits for the copy (run builds the resources first)
+processResources.dependsOn 'gameSkins'
+
 jar {
 // sets the name of the .jar file this produces to the name of the game or app, with the version after.
   archiveFileName.set("${appName}-${projectVersion}.jar")

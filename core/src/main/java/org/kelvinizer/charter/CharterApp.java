@@ -39,10 +39,14 @@ public final class CharterApp extends ApplicationAdapter {
     private boolean quitting;
     /** Optional self-test: screenshots of each screen, then exit (see the launcher). */
     private final AutoTest test;
+    /** Optional self-test of the 写谱 layout ({@code -Dkk.nexttest=<folder>}). */
+    private final NextTest nextTest;
 
     public CharterApp(Platform platform, String autotestDir) {
         this.platform = platform;
         this.test = autotestDir != null ? new AutoTest(this, autotestDir) : null;
+        String nt = System.getProperty("kk.nexttest");
+        this.nextTest = nt != null && test == null ? new NextTest(this, nt) : null;
     }
 
     @Override
@@ -95,12 +99,14 @@ public final class CharterApp extends ApplicationAdapter {
         g.batch.begin();
         g.rect(0f, 0f, Gfx.W, Gfx.H, Gfx.BG);
         if (test != null) test.before();
+        if (nextTest != null) nextTest.before();
         im.begin(dt);
         view.frame(dt);
         im.overlay();
         g.batch.end();
         im.end();
         if (test != null) test.after();
+        if (nextTest != null) nextTest.after();
         if (next != null) {
             view.dispose();
             view = next;

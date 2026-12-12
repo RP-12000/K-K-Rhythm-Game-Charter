@@ -2,6 +2,7 @@ package org.kelvinizer.charter;
 
 import com.badlogic.gdx.files.FileHandle;
 import org.kelvinizer.elements.Chart;
+import org.kelvinizer.elements.ChartFormatV5;
 import org.kelvinizer.elements.ChartMapper;
 import org.kelvinizer.elements.Line;
 import org.kelvinizer.elements.Note;
@@ -118,7 +119,7 @@ public final class Session {
             return;
         }
         save();
-        note.append(was).append("，打开时已经转成 v").append(ChartMapper.FORMAT_VERSION)
+        note.append(was).append("，打开时已经转成 ").append(ChartFormatV5.VERSION)
             .append(" 写回文件（歌名、BPM、offset 写进 song.json），原文件在 backups 文件夹里。");
     }
 

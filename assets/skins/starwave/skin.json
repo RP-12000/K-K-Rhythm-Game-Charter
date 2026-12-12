@@ -1,6 +1,6 @@
 {
   "name": "starwave",
-  "about": "2026-12-09: note detail is two white sine curves across the key, 1.5 periods long and offset by one quarter period; sync frame and halo are white on ground and yellow on sky",
+  "about": "2026-12-10: note detail is two white sine curves across the key; the sync frame sits on the key’s edge and reaches 3 px beyond it; no sync links",
   "colors": {
     "sky": "91F4FF",
     "skyDeep": "4BDCF4",
@@ -11,9 +11,7 @@
     "dragDiamond": "FFFFFF",
     "dragGlow": "FFE08A",
     "mine": "FF3344",
-    "mineCore": "2A0610",
-    "linkSky": "80F0FF",
-    "linkGround": "5AA8FF"
+    "mineCore": "2A0610"
   },
   "key": {
     "caps": [

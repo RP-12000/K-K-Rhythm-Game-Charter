@@ -1,6 +1,7 @@
 package org.kelvinizer.charter;
 
 import org.kelvinizer.elements.Chart;
+import org.kelvinizer.elements.ChartMapper;
 import org.kelvinizer.elements.Events;
 import org.kelvinizer.elements.JudgementLine;
 import org.kelvinizer.elements.Lane;
@@ -70,6 +71,23 @@ public final class Doc {
     public final ArrayList<Ev> laneScaleEv = new ArrayList<>();
     /** Both judgement lines' opacity (LineEvents {@code opacityEvents}, Kelvin 2026-12-03): 1 outside its events. */
     public final ArrayList<Ev> lineOpacityEv = new ArrayList<>();
+    /**
+     * 母线倾斜 (game 8.45, Kelvin 2026-12-10 「上下两端的母线也是可以倾斜的了」): degrees, counter-clockwise, about the
+     * reference frame's x 960; the base outside every event, as the other line channels.
+     */
+    public float upperRot, lowerRot;
+    public final ArrayList<Ev> upperRotEv = new ArrayList<>(), lowerRotEv = new ArrayList<>();
+    /**
+     * 母线折点 (game §8.47, Kelvin 2026-12-11 「判定线有折点，折点是有事件的」): each line's nodes, sorted by
+     * {@link LNode#i}; empty = a straight line. The editor shows the body's two ends (±12) as nodes and writes the
+     * nodes only while they bend the line ({@link #straight}).
+     */
+    public final ArrayList<LNode> upperNodes = new ArrayList<>(), lowerNodes = new ArrayList<>();
+    /**
+     * 垂判 / 无垂判 (game 8.45, chart key {@code vjudge}): the switches by beat, {beat, 1 = 垂判 or 0 = 无垂判}; before the
+     * first one (or with none) every line judges 垂判 (the default since Kelvin 2026-12-11; only 无垂判 needs a switch).
+     */
+    public final ArrayList<float[]> vjudge = new ArrayList<>();
     public final ArrayList<DNote> notes = new ArrayList<>();
     /** Veils in file order (§6.10). */
     public final ArrayList<DVeil> veils = new ArrayList<>();
@@ -119,6 +137,34 @@ public final class Doc {
         }
     }
 
+    /**
+     * A node of a judgement line (game §8.47): at v6 number {@code i} (0 = the centre line, ±4 = the screen's edges,
+     * ±12 = the body's ends) it lifts the line by {@code y} (reference units, up is +, eased by {@code yEv}); with
+     * {@code y2} the line breaks there and the part right of it starts at {@code y2} ({@code y2Ev}).
+     */
+    public static final class LNode {
+        public float i, y, y2 = Float.NaN;
+        public final ArrayList<Ev> yEv = new ArrayList<>(), y2Ev = new ArrayList<>();
+
+        public LNode(float i) {
+            this.i = i;
+        }
+
+        /** @return true when the line breaks here. */
+        public boolean cut() {
+            return !Float.isNaN(y2);
+        }
+
+        public LNode copy() {
+            LNode n = new LNode(i);
+            n.y = y;
+            n.y2 = y2;
+            copyAll(yEv, n.yEv);
+            copyAll(y2Ev, n.y2Ev);
+            return n;
+        }
+    }
+
     /** A tempo segment: from {@code beat} on, {@code bpm} beats per minute. */
     public static final class Seg {
         public float beat, bpm;
@@ -144,9 +190,20 @@ public final class Doc {
          * {@code to} by {@code end}, then is 0 wide. Null for a lane that stays.
          */
         public Ev delete;
+        /**
+         * This lane's own stretch of 天线 / 地线 (§8.48, Kelvin 2026-12-11): its lift over the shared line, up = +,
+         * reference units, and its events; 0 and none = level with the shared line.
+         */
+        public float upper, lower;
+        public final ArrayList<Ev> upperEv = new ArrayList<>(), lowerEv = new ArrayList<>();
 
         public DLane(int id) {
             this.id = id;
+        }
+
+        /** @return true when either line is lifted in this lane at some beat. */
+        public boolean lifted() {
+            return upper != 0f || lower != 0f || !upperEv.isEmpty() || !lowerEv.isEmpty();
         }
 
         public DLane copy() {
@@ -157,6 +214,10 @@ public final class Doc {
             copyAll(opacityEv, l.opacityEv);
             l.insert = insert != null ? insert.copy() : null;
             l.delete = delete != null ? delete.copy() : null;
+            l.upper = upper;
+            l.lower = lower;
+            copyAll(upperEv, l.upperEv);
+            copyAll(lowerEv, l.lowerEv);
             return l;
         }
     }
@@ -349,9 +410,22 @@ public final class Doc {
         public boolean fake;
         /**
          * 浪花长度 (game 8.16, Kelvin 2026-12-02: 「4个轨道长的红色浪花判定线」): a 浪花 / 潮汐 or their mines drawn as a bar
-         * {@link #spanW} reference units long about {@link #spanX} (right of the lanes' axis); 0 = across the window.
+         * {@link #spanW} reference units long about {@link #spanX} (right of the lanes' axis). {@link #NO_SPAN} = no
+         * {@code "width"} in the file: across the window, shown as the default length 3840; 0 = a 浪花 of no length
+         * (game §8.69, Kelvin 2026-12-12: 「浪花默认长度为3840，不要那个0了，0长度浪花可以被允许」: not drawn, judged).
          */
-        public float spanX, spanW;
+        public float spanX, spanW = NO_SPAN;
+        /** {@link #spanW} of a 浪花 with no {@code "width"}: across the window. */
+        public static final float NO_SPAN = -1f;
+        /** The length shown for a 浪花 with no {@code "width"} (the window's width, two screens). */
+        public static final float DEFAULT_SPAN = 3840f;
+        /**
+         * 连线 (game 8.45, chart key {@code tether}): notes with the same number ≥ 1 are one chain of DRAGs (its first may
+         * be a TAP, HOLD or 浪花); 0 = none.
+         */
+        public int tether;
+        /** 绑定多押 (game 8.45 §5.6, chart key {@code link}): TAPs and HOLDs with one number on one beat judge as one. */
+        public int link;
 
         /**
          * @return true when the fake flag applies to this type (水滴, 水流, Drag, 水雷, 浪花 / 潮汐 and their mines; Drag since
@@ -369,7 +443,12 @@ public final class Doc {
 
         /** @return true when 横移 applies: a lane note, or a 浪花 with a length (game 8.16, slides its bar). */
         public boolean slides() {
-            return inLane() || canSpan() && spanW > 0f;
+            return inLane() || spanned();
+        }
+
+        /** @return true for a 浪花 / 潮汐 (or mine) with its own {@code "width"}, 0 included (game §8.69). */
+        public boolean spanned() {
+            return canSpan() && spanW >= 0f;
         }
 
         /** @return true for an orbit with a radius or an angle ({@link NoteOrbit#polar()}). */
@@ -454,6 +533,8 @@ public final class Doc {
             n.seaX = seaX;
             n.spanX = spanX;
             n.spanW = spanW;
+            n.tether = tether;
+            n.link = link;
             copyAll(alpha, n.alpha);
             copyAll(heightEv, n.heightEv);
             for (DTrail t : trails) n.trails.add(t.copy());
@@ -467,22 +548,11 @@ public final class Doc {
         }
 
         /**
-         * Moves the judgement by {@code db}: relative events, the appearance and the trail and glitch windows
-         * follow, absolute events stay.
+         * Moves the judgement by {@code db}. Every event is absolute now (Kelvin 2026-12-11), so they all go
+         * along, as in {@link #shift}; the appearance and the trail and glitch windows too.
          */
         public void retime(float db) {
-            judgement += db;
-            if (!Float.isNaN(appearance)) appearance += db;
-            shiftRel(move, db);
-            shiftRel(rot, db);
-            shiftRel(offEv, db);
-            shiftRel(orbXEv, db);
-            shiftRel(orbYEv, db);
-            shiftRel(orbRadEv, db);
-            shiftRel(orbAngEv, db);
-            shiftRel(alpha, db);
-            shiftRel(heightEv, db);
-            moveWindows(db);
+            shift(db);
         }
 
         /** Keeps the glitch segments in the game's order (by start, unbounded first; stable). */
@@ -507,14 +577,6 @@ public final class Doc {
             }
         }
 
-        private static void shiftRel(List<Ev> list, float db) {
-            for (Ev e : list) {
-                if (!e.rel) continue;
-                e.start += db;
-                e.end += db;
-            }
-        }
-
         /** Moves the note by {@code db} beats together with all its events, absolute ones too (「整体平移」). */
         public void shift(float db) {
             judgement += db;
@@ -535,7 +597,6 @@ public final class Doc {
         public void approach(float beats, float dist, float exp) {
             move.clear();
             Ev e = new Ev(judgement - beats, judgement, dist, 0f, exp);
-            e.rel = true;
             move.add(e);
             appearance = Float.NaN;
         }
@@ -586,6 +647,13 @@ public final class Doc {
         copyAll(lineOpacityEv, d.lineOpacityEv);
         copyAll(upperEv, d.upperEv);
         copyAll(lowerEv, d.lowerEv);
+        d.upperRot = upperRot;
+        d.lowerRot = lowerRot;
+        copyAll(upperRotEv, d.upperRotEv);
+        copyAll(lowerRotEv, d.lowerRotEv);
+        for (LNode n : upperNodes) d.upperNodes.add(n.copy());
+        for (LNode n : lowerNodes) d.lowerNodes.add(n.copy());
+        for (float[] v : vjudge) d.vjudge.add(v.clone());
         for (DNote n : notes) d.notes.add(n.copy(true));
         for (DVeil v : veils) d.veils.add(v.copy(true));
         for (DVeil v : curtains) d.curtains.add(v.copy(true));
@@ -796,7 +864,6 @@ public final class Doc {
             boolean wrote = n.move.isEmpty() && !n.noApproach();
             if (wrote) {
                 Ev e = new Ev(n.judgement - Note.DEFAULT_APPROACH_BEATS, n.judgement, SPAWN, 0f, 1f);
-                e.rel = true;
                 n.move.add(e);
             }
             boolean up = n.line == Line.UPPER;
@@ -924,6 +991,16 @@ public final class Doc {
         return best != null && t <= best.end ? best : null;
     }
 
+    /** @return true when 垂判 is on at beat {@code b} (the last switch at or before it; 垂判 before any). */
+    public boolean vJudgeAt(float b) {
+        boolean on = true;
+        for (float[] v : vjudge) {
+            if (v[0] > b + 1e-4f) break;
+            on = v[1] > 0.5f;
+        }
+        return on;
+    }
+
     /** @return the value of a line channel at {@code t}: its covering event's, else {@code base}. */
     static float lineAt(List<Ev> line, float base, float t) {
         Ev e = cover(line, t);
@@ -1019,12 +1096,24 @@ public final class Doc {
         for (DLane l : lanes) {
             l.widthEv.sort(byStart);
             l.opacityEv.sort(byStart);
+            l.upperEv.sort(byStart);
+            l.lowerEv.sort(byStart);
         }
         upperEv.sort(byStart);
         lowerEv.sort(byStart);
         cameraFrameEv.sort(byStart);
         laneScaleEv.sort(byStart);
         lineOpacityEv.sort(byStart);
+        upperRotEv.sort(byStart);
+        lowerRotEv.sort(byStart);
+        for (List<LNode> ns : java.util.Arrays.asList(upperNodes, lowerNodes)) {
+            ns.sort((a, b) -> Float.compare(a.i, b.i));
+            for (LNode n : ns) {
+                n.yEv.sort(byStart);
+                n.y2Ev.sort(byStart);
+            }
+        }
+        vjudge.sort((a, b) -> Float.compare(a[0], b[0]));
         sortBpms();
         sortLanes();
     }
@@ -1070,9 +1159,21 @@ public final class Doc {
         }
     }
 
-    /** Reads the editor-only keys from JSON text returned by an assistant. */
+    /**
+     * Reads the editor-only keys from JSON text returned by an assistant, then makes every note event absolute
+     * (全部绝对, Kelvin 2026-12-11: 「事件现在全部改为绝对吧」); flow falls keep following the judgement.
+     */
     public static void readRelFlags(Doc d, String text) {
-        for (DNote n : d.notes) for (Ev e : n.move) if (n.defaultFall(e)) e.rel = true;
+        readFlags(d, text);
+        for (DNote n : d.notes) {
+            for (List<Ev> list : java.util.Arrays.asList(n.move, n.rot, n.offEv, n.orbXEv, n.orbYEv, n.orbRadEv,
+                n.orbAngEv, n.alpha, n.heightEv)) {
+                for (Ev e : list) if (Float.isNaN(e.flow)) e.rel = false;
+            }
+        }
+    }
+
+    private static void readFlags(Doc d, String text) {
         com.badlogic.gdx.utils.JsonValue root, list;
         try {
             d.iterations = iterationsIn(text);
@@ -1082,6 +1183,10 @@ public final class Doc {
         } catch (Exception e) {
             return;
         }
+        // a v6 file, and a "3.0" one (the chart file version since Kelvin 2026-12-11, as v6 inside), numbers its
+        // lanes from the centre line; the notes here carry the game's ids
+        com.badlogic.gdx.utils.JsonValue fv = root.get("format");
+        boolean v6 = fv != null && (fv.isString() ? fv.asString().trim().startsWith("3.") : fv.asFloat() >= 6f);
         // v5 keeps them under "editor", v4 at the top
         com.badlogic.gdx.utils.JsonValue ed = root.has("editor") ? root.get("editor") : root;
         d.flowFall = "flow".equals(ed.getString("fallBy", ""));
@@ -1102,7 +1207,8 @@ public final class Doc {
         }
         for (com.badlogic.gdx.utils.JsonValue v = list.child; v != null; v = v.next) {
             java.util.ArrayDeque<DNote> q = byKey.get(noteKey(v.getString("type", ""), v.getString("line", "lower"),
-                v.getFloat("lane", 0f), v.getFloat("judgement", v.getFloat("beat", Float.NaN))));
+                v6 ? ChartMapper.laneFromFile(v.getFloat("lane", 0f)) : v.getFloat("lane", 0f),
+                v.getFloat("judgement", v.getFloat("beat", Float.NaN))));
             DNote n = q != null ? relNote(q, v) : null;
             if (n == null) continue;
             // v4 names, else v5 (a v5 note without positionEvents falls by default, relative)
@@ -1209,6 +1315,10 @@ public final class Doc {
             x.opacity = l.baseOpacity();
             read(l.widthEvents(), x.widthEv);
             read(l.opacityEvents(), x.opacityEv);
+            x.upper = l.baseLift(Line.UPPER);
+            x.lower = l.baseLift(Line.LOWER);
+            read(l.liftEvents(Line.UPPER), x.upperEv);
+            read(l.liftEvents(Line.LOWER), x.lowerEv);
             if (l.inserted()) {
                 Events e = l.insert();
                 x.insert = new Ev(e.startTime(), e.endTime(), e.initialValue(), x.width, e.exponent());
@@ -1230,10 +1340,23 @@ public final class Doc {
         d.laneScale = j.laneScaleBase();
         read(j.laneScaleEvents(), d.laneScaleEv);
         read(j.opacityEvents(), d.lineOpacityEv);
+        d.upperRot = j.upperAngleBase();
+        d.lowerRot = j.lowerAngleBase();
+        read(j.upperAngleEvents(), d.upperRotEv);
+        read(j.lowerAngleEvents(), d.lowerRotEv);
+        nodes(j.nodes(Line.UPPER), d.upperNodes);
+        nodes(j.nodes(Line.LOWER), d.lowerNodes);
+        float[] vb = c.vJudgeBeats();
+        boolean[] vo = c.vJudgeOn();
+        if (vb != null && vo != null) {
+            for (int i = 0; i < vb.length && i < vo.length; i++) d.vjudge.add(new float[]{vb[i], vo[i] ? 1f : 0f});
+        }
         java.util.IdentityHashMap<Note, DNote> made = new java.util.IdentityHashMap<>();
         for (Note n : c.notes()) {
             DNote x = new DNote(n.type(), n.line(), n.laneId(), n.judgement());
             x.duration = n.type() == NoteType.DRAG ? 0f : n.duration();
+            x.tether = n.tether();
+            x.link = n.link();
             if (n.between()) x.frac = n.laneFrac();
             made.put(n, x);
             x.height = n.height();
@@ -1350,6 +1473,20 @@ public final class Doc {
         }
     }
 
+    /** Copies a line's nodes the game loaded, by v6 number. */
+    private static void nodes(List<JudgementLine.Node> src, ArrayList<LNode> dst) {
+        for (JudgementLine.Node k : src) {
+            LNode n = new LNode((k.x - org.kelvinizer.elements.LaneLayout.TILE_CENTRE) / JudgementLine.NODE_STEP);
+            n.y = k.y();
+            read(k.yEvents(), n.yEv);
+            if (k.cut()) {
+                n.y2 = k.y2();
+                read(k.y2Events(), n.y2Ev);
+            }
+            dst.add(n);
+        }
+    }
+
     private static void read(List<Events> src, ArrayList<Ev> dst) {
         if (src == null) return;
         for (Events e : src) {
@@ -1416,6 +1553,14 @@ public final class Doc {
         if (offsetMs != 0f && Float.isFinite(offsetMs)) b.append("  \"offsetMs\": ")
             .append(num(offsetMs)).append(",\n");
         if (laneCount > 0) b.append("  \"laneCount\": ").append(laneCount).append(",\n");
+        if (!vjudge.isEmpty()) {
+            b.append("  \"vjudge\": [");
+            for (int i = 0; i < vjudge.size(); i++) {
+                b.append(i > 0 ? ", " : "").append("{ \"beat\": ").append(num(vjudge.get(i)[0])).append(", \"on\": ")
+                    .append(vjudge.get(i)[1] > 0.5f).append(" }");
+            }
+            b.append("],\n");
+        }
         b.append("  \"lanes\": [\n");
         for (int i = 0; i < lanes.size(); i++) {
             DLane l = lanes.get(i);
@@ -1425,6 +1570,10 @@ public final class Doc {
             events(b, l.widthEv, "Width");
             b.append(", \"opacityEvents\": ");
             events(b, l.opacityEv, "Opacity");
+            if (l.upper != 0f) b.append(", \"upper\": ").append(num(l.upper));
+            if (!l.upperEv.isEmpty()) events(b.append(", \"upperEvents\": "), l.upperEv, "JudgementUp");
+            if (l.lower != 0f) b.append(", \"lower\": ").append(num(l.lower));
+            if (!l.lowerEv.isEmpty()) events(b.append(", \"lowerEvents\": "), l.lowerEv, "JudgementDown");
             if (l.insert != null) {
                 // all five keys, the final width being the lane's width (ChartMapper.write does the same)
                 b.append(", \"insert\": { \"startTime\": ").append(num(l.insert.start)).append(", \"endTime\": ")
@@ -1476,6 +1625,16 @@ public final class Doc {
             b.append(",\n    \"opacityEvents\": ");
             events(b, lineOpacityEv, "Opacity");
         }
+        if (upperRot != 0f || !upperRotEv.isEmpty()) {
+            b.append(",\n    \"upperRotation\": ").append(num(upperRot)).append(", \"upperRotationEvents\": ");
+            events(b, upperRotEv, "Rotation");
+        }
+        if (lowerRot != 0f || !lowerRotEv.isEmpty()) {
+            b.append(",\n    \"lowerRotation\": ").append(num(lowerRot)).append(", \"lowerRotationEvents\": ");
+            events(b, lowerRotEv, "Rotation");
+        }
+        nodes(b, "upperNodes", upperNodes);
+        nodes(b, "lowerNodes", lowerNodes);
         b.append("\n  }");
         // only when there are some, after LineEvents (ChartMapper.write does the same)
         if (!veils.isEmpty()) {
@@ -1632,7 +1791,7 @@ public final class Doc {
         if (on != null) b.append(", \"x\": ").append(num(n.seaX)).append(", \"on\": ").append(on);
         else if (n.type.inLane()) b.append(", \"lane\": ").append(num(lanePos(n)));
         if (own != null) b.append(", \"bind\": ").append(own);
-        if (n.canSpan() && n.spanW > 0f) b.append(", \"x\": ").append(num(n.spanX)).append(", \"width\": ")
+        if (n.spanned()) b.append(", \"x\": ").append(num(n.spanX)).append(", \"width\": ")
             .append(num(n.spanW));
         b.append(", \"judgement\": ").append(num(n.judgement));
         boolean sus = n.sustained();
@@ -1670,6 +1829,8 @@ public final class Doc {
             if (n.orbitRigid) b.append(", \"orbitRigid\": true");
         }
         if (n.fake && n.canFake()) b.append(", \"fake\": true");
+        if (n.tether > 0) b.append(", \"tether\": ").append(n.tether);
+        if (n.link > 0) b.append(", \"link\": ").append(n.link);
         b.append(", \"DisappearEvents\": ");
         events(b, n.alpha, "Opacity");
         if (sus && !n.heightEv.isEmpty()) {
@@ -1777,6 +1938,41 @@ public final class Doc {
             else if (fallOf != null && fallOf.defaultFall(e)) b.append(", \"rel\": false");
             if (Float.isFinite(e.flow)) b.append(", \"flow\": ").append(num(e.flow));
             b.append(" }");
+        }
+        b.append(']');
+    }
+
+    /** @return true when nodes leave a line straight: none, or all at 0 without events or breaks. */
+    public static boolean straight(List<LNode> ns) {
+        for (LNode n : ns) if (n.y != 0f || !n.yEv.isEmpty() || n.cut()) return false;
+        return true;
+    }
+
+    /**
+     * Writes a line's nodes as v5 writes them ({@code i}, {@code y}, {@code yEvents}, {@code y2}, {@code y2Events}, the
+     * events as {@code beats} / {@code values} / {@code ease}); the game's v4 reader takes them the same way.
+     */
+    private static void nodes(StringBuilder b, String key, List<LNode> ns) {
+        if (straight(ns)) return;
+        b.append(",\n    \"").append(key).append("\": [");
+        for (int k = 0; k < ns.size(); k++) {
+            LNode n = ns.get(k);
+            b.append(k > 0 ? ",\n      " : "\n      ").append("{ \"i\": ").append(num(n.i)).append(", \"y\": ")
+                .append(num(n.y));
+            v5(b.append(", \"yEvents\": "), n.yEv);
+            if (n.cut()) v5(b.append(", \"y2\": ").append(num(n.y2)).append(", \"y2Events\": "), n.y2Ev);
+            b.append(" }");
+        }
+        b.append("\n    ]");
+    }
+
+    private static void v5(StringBuilder b, List<Ev> list) {
+        b.append('[');
+        for (int k = 0; k < list.size(); k++) {
+            Ev e = list.get(k);
+            b.append(k > 0 ? ", " : "").append("{ \"beats\": [").append(num(e.start)).append(", ").append(num(e.end))
+                .append("], \"values\": [").append(num(e.from)).append(", ").append(num(e.to))
+                .append("], \"ease\": ").append(num(e.exp)).append(" }");
         }
         b.append(']');
     }
