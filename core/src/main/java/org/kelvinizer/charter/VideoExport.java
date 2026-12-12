@@ -171,9 +171,9 @@ final class VideoExport {
     }
 
     /**
-     * @return ffmpeg: {@code -Dkk.ffmpeg}, beside the editor, on the PATH, where winget puts it, or under Program Files'
-     *         FFmpeg ({@code bin}, or {@code Providers\<name>\bin} as the FFmpeg installer for Audacity puts it, Kelvin
-     *         2026-12-04: 「我应该装过ffmpeg了」); null when none
+     * @return ffmpeg: {@code -Dkk.ffmpeg}, beside the editor, on the PATH, where winget puts it, or under Program
+     *         Files' FFmpeg ({@code bin}, or {@code Providers\<name>\bin} as the FFmpeg installer for Audacity puts
+     *         it, Kelvin 2026-12-04: 「我应该装过ffmpeg了」); null when none
      */
     static File ffmpeg() {
         String exe = File.separatorChar == '\\' ? "ffmpeg.exe" : "ffmpeg";

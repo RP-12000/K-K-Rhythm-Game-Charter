@@ -32,7 +32,7 @@ allprojects {
     shapedrawerVersion = '2.5.0'
     // The game project this editor builds against (its chart model, loader and renderers).
     // Change gameDir in gradle.properties if the game folder moves.
-    gameDir = rootProject.file(rootProject.findProperty('gameDir') ?: '../K and K Rhythm Game')
+    gameDir = rootProject.file(rootProject.findProperty('gameDir') ?: '../K & K Rhythm Game 2027')
   }
   repositories {
     maven { url 'https://jitpack.io' }

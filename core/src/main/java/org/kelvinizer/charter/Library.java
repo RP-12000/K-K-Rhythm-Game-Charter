@@ -526,22 +526,6 @@ public final class Library {
         }
     }
 
-    /** Makes a distinct backup for every Claude-applied revision, even within one editor session. */
-    public boolean backupRevision(Song s, FileHandle f) {
-        if (f == null || !f.exists()) return false;
-        try {
-            FileHandle dir = home.child("backups").child(s.id);
-            String base = f.nameWithoutExtension() + "-" + stamp();
-            FileHandle dst = dir.child(base + ".json");
-            for (int i = 2; dst.exists(); i++) dst = dir.child(base + "-" + i + ".json");
-            f.copyTo(dst);
-            return true;
-        } catch (Exception e) {
-            Gdx.app.error("Charter", "backup failed: " + e.getMessage());
-            return false;
-        }
-    }
-
     /**
      * Writes a chart as v5 and its song values (title, artist, illustrator, tempo, offset) into the song's
      * {@code song.json}, keeping that file's other keys (CHART_FORMAT §8, Kelvin 2026-10-27). The game's converter

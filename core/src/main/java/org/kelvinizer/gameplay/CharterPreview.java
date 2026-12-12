@@ -163,7 +163,9 @@ public final class CharterPreview {
         return engine != null && notes.seaPoint(engine, n, beat, xy);
     }
 
-    /** Turns key {@code n}'s box {@code r} with its TIDE at {@code beat}: {@code r} becomes the box around it turned. */
+    /**
+     * Turns key {@code n}'s box {@code r} with its TIDE at {@code beat}: {@code r} becomes the box around it turned.
+     */
     public void seaBox(Note n, float beat, com.badlogic.gdx.math.Rectangle r) {
         float x0 = Float.MAX_VALUE, y0 = Float.MAX_VALUE, x1 = -Float.MAX_VALUE, y1 = -Float.MAX_VALUE;
         for (int k = 0; k < 4; k++) {

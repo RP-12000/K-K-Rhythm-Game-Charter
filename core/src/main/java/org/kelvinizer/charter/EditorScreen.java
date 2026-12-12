@@ -1196,7 +1196,8 @@ final class EditorScreen implements CharterApp.View {
             return true;
         }
         boolean up = d.line == Line.UPPER;
-        float ly = e.landY(n), dp = pos - pv.drawShift(d.type), off = dp + pv.bodyShift(d.type, dp) + h * 0.5f + d.pivotY;
+        float ly = e.landY(n), dp = pos - pv.drawShift(d.type);
+        float off = dp + pv.bodyShift(d.type, dp) + h * 0.5f + d.pivotY;
         out.set(up ? x - d.pivotX : x + d.pivotX, up ? ly - off : ly + off);
         return true;
     }
@@ -1316,7 +1317,8 @@ final class EditorScreen implements CharterApp.View {
             if (sfDeg != 0f) sfHalf /= Math.max(Math.abs(MathUtils.cosDeg(sfDeg)), NoteShapes.TIDE_TURN_MIN_COS);
         }
         boolean up = t.isUpper();
-        // where the 浪花 is drawn: its leading edge (its keys' midlines land tideShift, half its bar, past it), half its bar in
+        // where the 浪花 is drawn: its leading edge (its keys' midlines land tideShift, half its bar, past it),
+        // half its bar in
         float edge = up ? sfY + pv.tideShift() : sfY - pv.tideShift();
         float oy = up ? edge - pv.tideHeight() * 0.5f : edge + pv.tideHeight() * 0.5f;
         float vx = t.pivotX() * Field.kx(), vy = t.pivotY() * Field.ky();

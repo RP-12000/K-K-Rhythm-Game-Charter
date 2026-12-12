@@ -420,8 +420,8 @@ public final class Doc {
         /** The length shown for a 浪花 with no {@code "width"} (the window's width, two screens). */
         public static final float DEFAULT_SPAN = 3840f;
         /**
-         * 连线 (game 8.45, chart key {@code tether}): notes with the same number ≥ 1 are one chain of DRAGs (its first may
-         * be a TAP, HOLD or 浪花); 0 = none.
+         * 连线 (game 8.45, chart key {@code tether}): notes with the same number ≥ 1 are one chain of DRAGs (its first
+         * may be a TAP, HOLD or 浪花); 0 = none.
          */
         public int tether;
         /** 绑定多押 (game 8.45 §5.6, chart key {@code link}): TAPs and HOLDs with one number on one beat judge as one. */
@@ -991,16 +991,6 @@ public final class Doc {
         return best != null && t <= best.end ? best : null;
     }
 
-    /** @return true when 垂判 is on at beat {@code b} (the last switch at or before it; 垂判 before any). */
-    public boolean vJudgeAt(float b) {
-        boolean on = true;
-        for (float[] v : vjudge) {
-            if (v[0] > b + 1e-4f) break;
-            on = v[1] > 0.5f;
-        }
-        return on;
-    }
-
     /** @return the value of a line channel at {@code t}: its covering event's, else {@code base}. */
     static float lineAt(List<Ev> line, float base, float t) {
         Ev e = cover(line, t);
@@ -1251,7 +1241,10 @@ public final class Doc {
         }
     }
 
-    /** @return the doc note that file note {@code v} was read into: in file order, a key on a 浪花 the one nearest its x. */
+    /**
+     * @return the doc note that file note {@code v} was read into: in file order, a key on a 浪花 the one nearest
+     *         its x.
+     */
     private static DNote relNote(java.util.ArrayDeque<DNote> q, com.badlogic.gdx.utils.JsonValue v) {
         boolean on = v.has("on");
         float x = v.getFloat("x", 0f);
