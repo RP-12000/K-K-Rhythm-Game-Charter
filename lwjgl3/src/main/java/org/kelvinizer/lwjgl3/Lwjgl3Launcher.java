@@ -22,7 +22,7 @@ public class Lwjgl3Launcher {
         boolean fixed = test != null || System.getProperty("kk.nexttest") != null;
         CharterApp app = new CharterApp(new DesktopPlatform(), test);
         Lwjgl3ApplicationConfiguration c = new Lwjgl3ApplicationConfiguration();
-        c.setTitle("K & K Charter Next 3.0");
+        c.setTitle("K & K Charter 3.0");
         c.useVsync(true);
         c.setForegroundFPS(Lwjgl3ApplicationConfiguration.getDisplayMode().refreshRate + 1);
         if (fixed) {
