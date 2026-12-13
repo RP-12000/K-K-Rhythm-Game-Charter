@@ -52,7 +52,6 @@ public final class CharterPreview {
     private final NoteRenderer notes;
     private final TrailRenderer trails;
     private final TideWash wash;
-    private final VeilRenderer veils;
     /** The curtains (水帘): drawn last by {@link #drawCurtains}, blurring everything under them. */
     private final VeilRenderer curtains;
     private boolean curtained;
@@ -103,8 +102,7 @@ public final class CharterPreview {
         notes = new NoteRenderer(draw);
         trails = new TrailRenderer(notes);
         wash = new TideWash(draw, field);
-        veils = new VeilRenderer(draw);
-        curtains = new VeilRenderer(draw, true);
+        curtains = new VeilRenderer(draw);
         fx = new HitFx(draw);
         areas = new JudgeAreas(draw);
         feedback = new FeedbackLayer(draw);
@@ -161,23 +159,6 @@ public final class CharterPreview {
      */
     public boolean seaPoint(Note n, float beat, float[] xy) {
         return engine != null && notes.seaPoint(engine, n, beat, xy);
-    }
-
-    /**
-     * Turns key {@code n}'s box {@code r} with its TIDE at {@code beat}: {@code r} becomes the box around it turned.
-     */
-    public void seaBox(Note n, float beat, com.badlogic.gdx.math.Rectangle r) {
-        float x0 = Float.MAX_VALUE, y0 = Float.MAX_VALUE, x1 = -Float.MAX_VALUE, y1 = -Float.MAX_VALUE;
-        for (int k = 0; k < 4; k++) {
-            seaPt[0] = (k & 1) == 0 ? r.x : r.x + r.width;
-            seaPt[1] = (k & 2) == 0 ? r.y : r.y + r.height;
-            if (!seaPoint(n, beat, seaPt)) return;
-            x0 = Math.min(x0, seaPt[0]);
-            y0 = Math.min(y0, seaPt[1]);
-            x1 = Math.max(x1, seaPt[0]);
-            y1 = Math.max(y1, seaPt[1]);
-        }
-        r.set(x0, y0, x1 - x0, y1 - y0);
     }
 
     /**
@@ -253,12 +234,27 @@ public final class CharterPreview {
         Line line = ev.line;
         boolean universal = ev.has(GameEvent.FLAG_UNIVERSAL);
         if (ev.type == GameEvent.HIT) {
-            if (universal) wash.hit(line, ev.judgement == Judgement.RESONANCE, runTime);
-            else if (line != null) field.bead(line, ev.x, runTime);
+            if (universal) washHit(line);
+            else if (line != null) bead(line);
         } else if (ev.type == GameEvent.HOLD_END && ev.has(GameEvent.FLAG_COMPLETED)
             && ev.has(GameEvent.FLAG_TIDE_STREAM)) {
             wash.complete(line, ev.judgement == Judgement.RESONANCE, runTime);
         }
+    }
+
+    /**
+     * The hit bead of a key: where the key is drawn at its own beat, with its own movement and TIDE (as the live hit
+     * effects, §8.74), else on its line under it.
+     */
+    private void bead(Line line) {
+        if (ev.note >= 0) {
+            Note n = engine.chart().note(ev.note);
+            if (notes.effectPoint(engine, n, n.judgement(), seaPt)) {
+                field.bead(line, seaPt[0], seaPt[1] - engine.landY(n), runTime);
+                return;
+            }
+        }
+        field.bead(line, ev.x, runTime);
     }
 
     /** Live: {@code GameplayScreen.consumeEvents} for an autoplay run at High quality, without the sounds. */
@@ -277,12 +273,20 @@ public final class CharterPreview {
         }
         boolean sky = line == Line.UPPER;
         boolean universal = ev.has(GameEvent.FLAG_UNIVERSAL);
+        // a key's hit or LOST effect: where the key is drawn at its own beat (as GameplayScreen, §8.74)
+        if (line != null && ev.note >= 0 && !universal && (ev.type == GameEvent.HIT || ev.type == GameEvent.LOST)) {
+            Note n = engine.chart().note(ev.note);
+            if (notes.effectPoint(engine, n, n.judgement(), seaPt)) {
+                ex = seaPt[0];
+                ly = seaPt[1];
+            }
+        }
         switch (ev.type) {
             case GameEvent.HIT: {
                 float x = universal ? ev.touchX : ex;
                 if (!universal) fx.tap(x, ly, ev.judgement, 1f, sky); // TIDE: no point effect
                 hitFeedback(line, ly, x, universal);
-                if (universal) wash.hit(line, ev.judgement == Judgement.RESONANCE, runTime);
+                if (universal) washHit(line);
                 else if (line != null) field.pulseColumn(line, ev.lane); // autoplay's contact
                 hud.judgement(ev.judgement, ev.dtMs, ex, line, ly, runTime);
                 break;
@@ -341,6 +345,24 @@ public final class CharterPreview {
         }
     }
 
+    /**
+     * A TIDE hit's wash: under the TIDE's own length when it has one and lies flat, else across the window
+     * (as GameplayScreen.washHit, §8.69).
+     */
+    private void washHit(Line line) {
+        float x0 = Float.NaN, x1 = Float.NaN;
+        if (ev.note >= 0) {
+            Note n = engine.chart().note(ev.note);
+            float lb = engine.visualBeat();
+            if (n.spanned() && !NoteShapes.turned(n.angleAt(lb))) {
+                LaneLayout lay = engine.layout();
+                x0 = NoteRenderer.tideLeft(lay, n, lb);
+                x1 = NoteRenderer.tideRight(lay, n, lb);
+            }
+        }
+        wash.hit(line, ev.judgement == Judgement.RESONANCE, runTime, x0, x1);
+    }
+
     /** The hit ripple and EARLY / LATE chevron of a judged lane hit (a TIDE swells the tide wash instead). */
     private void hitFeedback(Line line, float ly, float x, boolean universal) {
         if (line == null || universal) return;
@@ -370,7 +392,7 @@ public final class CharterPreview {
     }
 
     /**
-     * Draws the field, notes and veils in world coordinates (the 1920 × 1200 frame, y from −60 to 1140) with
+     * Draws the field and notes in world coordinates (the 1920 × 1200 frame, y from −60 to 1140) with
      * {@code batch}, which must be begun with the projection already set (DESIGN §5.1 order); live, also the HUD
      * beneath the notes and the hit effects ({@link #drawCorners} draws the rest of the HUD).
      *
@@ -388,40 +410,20 @@ public final class CharterPreview {
         float fade = showAreas && !running() ? JudgeAreas.FIELD_FADE : 1f;
         field.drawUnder(engine, zoneK / fade, intro() * fade);
         wash.draw(engine);
-        // the veils cover the field and notes, beneath the hit effects; live, the HUD beneath the notes stays above the
-        // most prominent veil: drawn outside it here, inside it again after the veils (GameplayScreen.drawVeils)
-        boolean veiled = veils.prepare(engine.veils(), engine.visualBeat(), runTime, 1f);
         curtained = curtains.prepare(engine.curtains(), engine.visualBeat(), runTime, 1f);
-        boolean clipped = live && veiled && veils.clipBegin(batch, false);
         if (live) {
             hud.drawUnder(batch, hudT(), runTime, true);
             text.start(batch);
             hud.setCentreCover(running() ? run.bannerCover(engine.judgeMs(), runEndMs) : 0f);
             hud.drawUnderText(text, engine, runTime, true);
             feedback.drawText(text, fonts, runTime);
-            if (clipped) {
-                text.replayKeep();
-                veils.clipEnd(batch);
-            } else {
-                text.replay();
-            }
+            text.replay();
         }
         if (showAreas && !running()) areas.draw(engine, batch); // under the lines and keys, which stay as they are
         field.drawLines(engine, runTime, running() ? introT : 1f);
         notes.drawBands(engine, runTime);
         trails.draw(engine);
-        notes.drawTethers(engine); // the game's tether lines between DRAGs (Charter Next 2026-12-11)
         notes.draw(engine, runTime);
-        if (veiled) {
-            LaneLayout lay = engine.layout();
-            veils.draw(batch, engine.lineY(Line.LOWER), field.strokeHalf(Line.LOWER, runTime),
-                engine.lineY(Line.UPPER), field.strokeHalf(Line.UPPER, runTime), lay.windowLeft(), lay.windowRight());
-            if (clipped && veils.clipBegin(batch, true)) {
-                hud.drawUnder(batch, hudT(), runTime, true);
-                text.replay();
-                veils.clipEnd(batch);
-            }
-        }
         if (running()) run.drawBannerScrim(engine.judgeMs(), runEndMs); // over the notes (GameplayScreen)
         int src = batch.getBlendSrcFunc();
         int dst = batch.getBlendDstFunc();

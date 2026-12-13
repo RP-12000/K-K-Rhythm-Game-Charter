@@ -39,7 +39,7 @@ final class Chan {
         UPPER_LANE = {LIFT_UP, ROT_UP, ALPHA}, LOWER_LANE = {LIFT_LOW, ROT_LOW, ALPHA},
         TIDE = {POS, OFF, ROT, NALPHA}, TIDE_STILL = {POS, ROT, NALPHA}, NONE = {},
         TIDE_H = {POS, OFF, ROT, NALPHA, HEIGHT}, STILL_H = {POS, ROT, NALPHA, HEIGHT};
-    static final Color VJ_INK = Gfx.c(0xFF6FAE), TETHER = Gfx.c(0xFFF1B8), DRAG = Gfx.c(0xFFE58A);
+    static final Color VJ_INK = Gfx.c(0xFF6FAE), DRAG = Gfx.c(0xFFE58A);
 
     private Chan() {
     }

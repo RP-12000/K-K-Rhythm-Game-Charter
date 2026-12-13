@@ -55,7 +55,7 @@ public final class Session {
     public final java.util.TreeSet<Integer> lanePick = new java.util.TreeSet<>();
     /** The line new notes go to. */
     public Line placeLine = Line.LOWER;
-    /** Selected veil by uid (0 = none). */
+    /** Selected curtain (水帘) by uid (0 = none). */
     public int veilSel;
 
     private final ArrayDeque<Doc> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
@@ -97,7 +97,7 @@ public final class Session {
                 .append(" 已换算成现在的坐标（1920×1200，判定线 1080 / 120）。");
         }
         int lost = c.loadReport().veilsDropped();
-        if (lost > 0) note.append("读取时丢掉了 ").append(lost).append(" 块漩涡或水帘（多边形能用的点不到 3 个）。");
+        if (lost > 0) note.append("读取时丢掉了 ").append(lost).append(" 块水帘（多边形能用的点不到 3 个）。");
         int moved = s.doc.reflow();
         if (moved > 0) note.append("按现在的 BPM 重新对齐了 ").append(moved).append(" 个统一流速的下落。");
         s.rebuild();
@@ -287,10 +287,9 @@ public final class Session {
         map.put(d.uid, best);
     }
 
-    /** Pairs every doc veil and curtain with the one the game built from it (none for a polygon without 3 points). */
+    /** Pairs every doc curtain (水帘) with the one the game built from it (none for a polygon without 3 points). */
     private void mapVeils() {
         veilMap.clear();
-        mapVeils(doc.veils, chart.veils());
         mapVeils(doc.curtains, chart.curtains());
     }
 

@@ -142,8 +142,9 @@ final class EditorScreen implements CharterApp.View {
     private static float SB_X, STATS_X;
 
     /**
-     * Tools (Kelvin 2026-11-01): select (N), the eight note kinds (keys 1–8), 漩涡 (9) and 水帘 (0); lanes and
-     * lines live in the 场地 tab.
+     * Tools (Kelvin 2026-11-01): select (N), the eight note kinds (keys 1–8) and 水帘 (0); lanes and lines live in
+     * the 场地 tab. T_VEIL (漩涡, key 9) was removed on 2026-12-12: its slot stays so the other numbers keep their
+     * keys, but the rail and the keys skip it.
      */
     static final int T_SELECT = 0, T_TAP = 1, T_HOLD = 2, T_MINE = 3, T_LMINE = 4, T_TIDE = 5, T_TSTREAM = 6,
         T_TMINE = 7, T_TSMINE = 8, T_VEIL = 9, T_CURTAIN = 10, T_DRAG = 11;
@@ -151,7 +152,7 @@ final class EditorScreen implements CharterApp.View {
         "潮汐水雷", "漩涡", "水帘", "Drag"};
     private static final String[] TOOL_KEYS = {"N", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "G"};
     /** By tool: the Drag (the 2D route) sits third on the rail, under 水流. */
-    private static final float[] TOOL_Y = {64f, 124f, 172f, 268f, 316f, 364f, 412f, 460f, 508f, 568f, 616f, 220f};
+    private static final float[] TOOL_Y = {64f, 124f, 172f, 268f, 316f, 364f, 412f, 460f, 508f, 568f, 592f, 220f};
     private static final float TOOL_H = 46f;
     /**
      * 拍数 and 轨道 snap steps (beats, lanes), 0 = 任意; Kelvin 2026-12-11 added 4/5, 2/5, 1/5 and 任意 (was 关) and gave
@@ -217,7 +218,6 @@ final class EditorScreen implements CharterApp.View {
     /** Playhead beat this frame. */
     float beat;
     private float autosaveT, wheelAcc, diskCheckT;
-    boolean mantleCurtain;
     /** The tablet's 多选 button: a tap adds to (or takes from) the selection, as Ctrl / Shift + click does. */
     private boolean multi;
     /** The statistics panel above the status bar's 统计 button (Kelvin 2026-10-13). */
@@ -296,9 +296,12 @@ final class EditorScreen implements CharterApp.View {
     /** The veil frame {@link #veilFrame} last set: screen centre, cos / sin of the angle, pixels per unit. */
     private float vcx, vcy, vco, vsn, vks;
     private final ArrayList<Doc.DNote> dSel = new ArrayList<>();
+    /** The spot ({@link #spotOf}) each moved key had when the move began, by uid; −1 for none. */
     private final HashMap<Integer, Integer> dLanes = new HashMap<>();
-    /** How far toward the next lane the moved keys were when the move began, by uid ({@code Doc.DNote.frac}). */
-    private final HashMap<Integer, Float> dFracs = new HashMap<>();
+    /** The preview's lanes during a move ({@link #laneIds}), and the pulled key's spot, beat and x at its start. */
+    private int[] dCols = new int[0];
+    private int dLeadSpot;
+    private float dLeadBeat, dLeadX;
     /** The x the moved bound keys had when the move began, by uid. */
     private final HashMap<Integer, Float> dXs = new HashMap<>();
     private float dXApplied;
@@ -379,6 +382,8 @@ final class EditorScreen implements CharterApp.View {
     int laneSnapIdx, laneSnapLast;
     /** 调线模式 (L, Kelvin 2026-12-10): the preview's 上线 and 下线 can be dragged. */
     boolean lineMode;
+    /** 判定线抖动的档位 (an index of {@link LineShake#NAMES}): J jolts at it, Shift + J steps it. */
+    int shakeLevel = 1;
     /** The note and event areas' time axis: pixels a beat, the body's top and bottom, the playhead's y. */
     float vPpb = 90f, vTop, vBot, vPlay;
     /** 「浪花 n」: each 浪花's number by beat, made once a frame. */
@@ -615,7 +620,7 @@ final class EditorScreen implements CharterApp.View {
         }
         if (im.key(Input.Keys.SPACE)) pb.toggle();
         if (im.key(Input.Keys.N)) setTool(tool == T_SELECT ? lastTool : T_SELECT);
-        for (int t = T_TAP; t <= T_VEIL; t++) {
+        for (int t = T_TAP; t <= T_TSMINE; t++) {
             if (im.key(Input.Keys.NUM_0 + t) || im.key(Input.Keys.NUMPAD_0 + t)) setTool(t);
         }
         if (im.key(Input.Keys.NUM_0) || im.key(Input.Keys.NUMPAD_0)) setTool(T_CURTAIN);
@@ -631,6 +636,14 @@ final class EditorScreen implements CharterApp.View {
         }
         if (im.key(Input.Keys.D)) insp.applyTemplate(s, s.selected(), 0);
         if (im.key(Input.Keys.K)) keyframe();
+        if (im.key(Input.Keys.J)) {
+            if (im.shift) {
+                shakeLevel = (shakeLevel + 1) % LineShake.NAMES.length;
+                im.toast("判定线抖动换成「" + LineShake.describe(shakeLevel) + "」，按 J 抖");
+            } else {
+                shake(shakeLevel);
+            }
+        }
         if (im.key(Input.Keys.P) && !TAB) setFull(!full);
         if (im.key(Input.Keys.A)) {
             int free = SNAP_LABELS.length - 1;
@@ -642,7 +655,6 @@ final class EditorScreen implements CharterApp.View {
             lineMode = !lineMode;
             im.toast(lineMode ? "调线模式：在预览里拖上线、下线" : "调线模式：关");
         }
-        if (im.key(Input.Keys.T)) tether();
         if (im.key(Input.Keys.ENTER) && !im.textFocus() && !s.sel.isEmpty()) insp.show(Inspector.NOTE);
         if (im.key(Input.Keys.ESCAPE) && statsOpen) statsOpen = false;
         else if (im.key(Input.Keys.ESCAPE) && !im.popupOpen()) {
@@ -814,12 +826,12 @@ final class EditorScreen implements CharterApp.View {
         s.changed(false);
     }
 
-    /** Deletes the selected veil or curtain (漩涡 / 水帘 page). */
+    /** Deletes the selected curtain (水帘 page). */
     void deleteVeil() {
         Doc.DVeil v = selVeil();
         if (v == null) return;
         s.mark();
-        if (!s.doc.veils.remove(v)) s.doc.curtains.remove(v);
+        s.doc.curtains.remove(v);
         s.veilSel = 0;
         s.changed(false);
     }
@@ -919,7 +931,7 @@ final class EditorScreen implements CharterApp.View {
         }
         if (it.veil != 0) {
             s.veilSel = it.veil;
-            insp.show(s.doc.curtains.contains(s.doc.veilByUid(it.veil)) ? Inspector.CURTAIN : Inspector.VEIL);
+            insp.show(Inspector.CURTAIN);
         }
         if (!Float.isNaN(it.beat)) {
             pb.pause();
@@ -1352,7 +1364,7 @@ final class EditorScreen implements CharterApp.View {
      */
     private float seaX(float ux) {
         float x = (ux - pv.engine().layout().axis()) / Field.kx() - sfSlide; // less the 浪花's slide
-        return MathUtils.clamp(sfMid + Math.round((x - sfMid) / 10f) * 10f, sfMid - sfHalf, sfMid + sfHalf);
+        return snapSeaX(x, sfMid - sfHalf, sfMid + sfHalf);
     }
 
     /** A line between upright points of the last {@link #seaFrame}, turned with it. */
@@ -1407,19 +1419,17 @@ final class EditorScreen implements CharterApp.View {
         g.line(x0 + w, yt, x0 + w, yb, 2f, Gfx.GND, 0.8f);
     }
 
-    /** Picks a tool; 漩涡 / 水帘 also open their tab, whose list and card they work with. */
+    /** Picks a tool; 水帘 also opens its tab, whose list and card it works with. */
     void setTool(int t) {
+        if (t == T_VEIL) return;                                // 漩涡 removed 2026-12-12
         tool = t;
         if (t != T_SELECT) lastTool = t;
-        if (t == T_VEIL || t == T_CURTAIN) {
-            mantleCurtain = t == T_CURTAIN;
-            insp.show(mantleCurtain ? Inspector.CURTAIN : Inspector.VEIL);
-        }
+        if (t == T_CURTAIN) insp.show(Inspector.CURTAIN);
     }
 
-    /** @return true for the 漩涡 and 水帘 tools. */
+    /** @return true for the 水帘 tool. */
     private boolean veilTool() {
-        return tool == T_VEIL || tool == T_CURTAIN;
+        return tool == T_CURTAIN;
     }
 
     NoteType placeType() {
@@ -1553,7 +1563,7 @@ final class EditorScreen implements CharterApp.View {
         LaneLayout lay = e.layout();
         Doc.DNote hot = ready && inCanvas && drag == D_NONE ? noteAt(rx, ry, placing()) : null;
         if (ready && inCanvas && drag == D_NONE && veilPage() && (handleAt() != H_NONE || veilAt(rx, ry) != 0)) {
-            hot = null;                                         // on the 漩涡 page the veil is on top
+            hot = null;                                         // on the 水帘 page the curtain is on top
             im.cursor(Cursor.SystemCursor.Hand);
         }
 
@@ -1867,16 +1877,16 @@ final class EditorScreen implements CharterApp.View {
         }
     }
 
-    // ---- 漩涡 page (Kelvin 2026-10-23)
+    // ---- 水帘 page (the 漩涡 page of Kelvin 2026-10-23, curtains only since 2026-12-12)
 
-    /** @return true when the preview edits veils: the 漩涡 or 水帘 tab with the select tool. */
+    /** @return true when the preview edits curtains: the 水帘 tab with the select tool, or the 水帘 tool. */
     private boolean veilPage() {
         return veilTab() && tool == T_SELECT || veilTool();
     }
 
-    /** @return true on the 漩涡 or 水帘 tab. */
+    /** @return true on the 水帘 tab. */
     private boolean veilTab() {
-        return insp.tab == Inspector.VEIL || insp.tab == Inspector.CURTAIN;
+        return insp.tab == Inspector.CURTAIN;
     }
 
     /** @return the selected veil when it belongs to the open tab, else null. */
@@ -1885,13 +1895,13 @@ final class EditorScreen implements CharterApp.View {
         return v != null && veilList().contains(v) ? v : null;
     }
 
-    /** @return the objects shown by the open veil or curtain tab. */
+    /** @return the curtains the 水帘 tab shows. */
     List<Doc.DVeil> veilList() {
-        return insp.tab == Inspector.CURTAIN ? s.doc.curtains : s.doc.veils;
+        return s.doc.curtains;
     }
 
     /**
-     * The exact outline (what blocks) of every veil showing at the playhead; the selected one in the accent colour,
+     * The exact outline of every curtain showing at the playhead; the selected one in the accent colour,
      * dimmed outside its time, with its centre and the handles to drag.
      */
     private void veilOverlays() {
@@ -1921,7 +1931,7 @@ final class EditorScreen implements CharterApp.View {
                 g.rect(vcx - 9f, vcy - 1f, 18f, 2f, Color.WHITE);
                 g.rect(vcx - 1f, vcy - 9f, 2f, 18f, Color.WHITE);
             }
-            g.text((s.doc.curtains.contains(dv) ? "水帘" : "漩涡") + (i + 1), vcx, vcy + 20f, 12, c, 1);
+            g.text("水帘" + (i + 1), vcx, vcy + 20f, 12, c, 1);
         }
     }
 
@@ -2006,7 +2016,7 @@ final class EditorScreen implements CharterApp.View {
         return true;
     }
 
-    /** 漩涡 / 水帘 tool: a click off the others adds a round one centred there, from the playhead for 8 beats. */
+    /** 水帘 tool: a click off the others adds a round one centred there, from the playhead for 8 beats. */
     private void placeVeil(float rx, float ry) {
         s.mark();
         Doc.DVeil v = new Doc.DVeil();
@@ -2014,9 +2024,9 @@ final class EditorScreen implements CharterApp.View {
         v.y = Math.round(Field.refY(ry));
         v.start = snap(beat);
         v.end = v.start + 8f;
-        (mantleCurtain ? s.doc.curtains : s.doc.veils).add(v);
+        s.doc.curtains.add(v);
         s.veilSel = v.uid;
-        insp.show(mantleCurtain ? Inspector.CURTAIN : Inspector.VEIL);
+        insp.show(Inspector.CURTAIN);
         s.changed(false);
     }
 
@@ -2265,11 +2275,11 @@ final class EditorScreen implements CharterApp.View {
         dXs.clear();
         for (Doc.DNote n : dSel) if (n.bound != 0) dXs.put(n.uid, n.seaX);
         dLanes.clear();
-        dFracs.clear();
-        for (Doc.DNote n : dSel) {
-            dLanes.put(n.uid, s.doc.laneIndex(n.lane));
-            dFracs.put(n.uid, n.frac);
-        }
+        dCols = laneIds(pv.engine().layout());
+        for (Doc.DNote n : dSel) dLanes.put(n.uid, spotOf(dCols, n));
+        dLeadSpot = spotOf(dCols, dNote);
+        dLeadBeat = dNote.judgement;
+        dLeadX = dNote.seaX;
         dLane = keySpot(pv.engine().layout(), dPressRx);              // in steps along the line (SPOTS)
     }
 
@@ -2284,20 +2294,18 @@ final class EditorScreen implements CharterApp.View {
             rx = slX;
             ry = slY;
         }
-        float db = snapDelta((dist(dNote.line, ry) - dist(dNote.line, py)) / spd());
-        // steps along the line by SPOTS (水雷 too since 8.26); all stay within the lanes
-        int dl = li >= 0 && dLane >= 0 ? li - dLane : dLaneApplied;
-        int st = laneStep();
-        dl = Math.round(dl / (float) st) * st;
-        int count = s.doc.lanes.size();
-        for (Doc.DNote n : dSel) {
-            Integer o = dLanes.get(n.uid);
-            if (!n.inLane() || o == null || o < 0) continue;
-            float p = (o + dFracs.getOrDefault(n.uid, 0f)) * SPOTS;
-            dl = Math.max(dl, (int) Math.ceil(-p - 1e-3f));
-            dl = Math.min(dl, (int) Math.floor((count - 1) * SPOTS - p + 1e-3f));
+        // the pulled key lands as a placed one would: its beat and place on the grids, the rest move with it
+        float db = snap(dLeadBeat + (dist(dNote.line, ry) - dist(dNote.line, py)) / spd()) - dLeadBeat;
+        int dl = li >= 0 && dLane >= 0 ? moveSpots(dCols, dNote.type, dLeadSpot, li - dLane, dLanes.values())
+            : dLaneApplied;
+        float raw = (rx - px) / Field.kx(), dx;
+        if (dNote.bound != 0 && seaFrame(s.doc.byUid(dNote.bound))) {
+            dx = seaMove(dLeadX, raw, sfMid - sfHalf, sfMid + sfHalf);
+        } else {
+            float st = CELL * laneStep() / SPOTS;
+            dx = Math.round(raw / st) * st;
         }
-        applyMove(db, dl, Math.round((rx - px) / Field.kx() / 10f) * 10f);
+        applyMove(db, dl, dx);
     }
 
     private void applyMove(float db, int dl) {
@@ -2311,13 +2319,10 @@ final class EditorScreen implements CharterApp.View {
     private void applyMove(float db, int dl, float dx) {
         if (db == dApplied && dl == dLaneApplied && dx == dXApplied) return;
         lazyMark();
-        int st = laneStep();
         for (Doc.DNote n : dSel) {
             n.shift(db - dApplied);                     // as a whole, absolute events too, as in the note area
             Integer o = dLanes.get(n.uid);
-            float f0 = dFracs.getOrDefault(n.uid, 0f);
-            if (snapOn() && dl != 0) f0 = Math.round(f0 * SPOTS / st) * st / (float) SPOTS; // its place, on the grid
-            if (n.inLane() && o != null && o >= 0) placeAlong(n, o, f0, dl);
+            if (n.inLane() && o != null && o >= 0) putAt(dCols, n, o + dl);
             Float ox = dXs.get(n.uid);
             if (n.bound != 0 && ox != null) {
                 float lo = -960f, hi = 960f;
@@ -2332,23 +2337,6 @@ final class EditorScreen implements CharterApp.View {
         dLaneApplied = dl;
         dXApplied = dx;
         s.changed(true);
-    }
-
-    /** Puts a moved lane note {@code dl} steps ({@link #SPOTS} a lane) from lane index {@code o}, {@code f0} on. */
-    private void placeAlong(Doc.DNote n, int o, float f0, int dl) {
-        ArrayList<Doc.DLane> lanes = s.doc.lanes;
-        int last = lanes.size() - 1;
-        if (dl == 0 || !Doc.betweenable(n.type)) {
-            int i = MathUtils.clamp(o + Math.round(dl / (float) SPOTS), 0, last);
-            n.lane = lanes.get(i).id;
-            n.frac = Doc.betweenable(n.type) && i == o ? f0 : 0f;
-            return;
-        }
-        float p = MathUtils.clamp(o + f0 + dl / (float) SPOTS, 0f, last);
-        int i = Math.min(last, (int) Math.floor(p + 1e-4f));
-        float f = i >= last ? 0f : Math.max(0f, Math.round((p - i) * 1e4f) / 1e4f);
-        n.lane = lanes.get(i).id;
-        n.frac = f;
     }
 
     float snapDelta(float d) {
@@ -2645,6 +2633,46 @@ final class EditorScreen implements CharterApp.View {
         else evOpen = false;
     }
 
+    /**
+     * 判定线抖动 (J, Kelvin 2026-12-13): jolts the judgement line at level {@code level}. With notes selected, at each
+     * one's beat on the line it is on (a bound key: its 浪花's line), the whole line; otherwise at the playhead on the
+     * lines shown, or on the lit lane's own stretch as K does. Playback goes on, so J can be tapped along with the
+     * music (snapped to the 拍数 grid).
+     */
+    void shake(int level) {
+        shakeLevel = level;
+        Doc d = s.doc;
+        ArrayList<Float> up = new ArrayList<>(), low = new ArrayList<>();
+        boolean keys = !s.sel.isEmpty();
+        float b = pb.playing() ? snap(beat) : kf.beat();
+        if (keys) {
+            for (Doc.DNote n : s.selected()) {
+                Doc.DNote t = d.tideOf(n);
+                ((t != null ? t : n).line == Line.UPPER ? up : low).add(n.judgement);
+            }
+        } else {
+            for (int c : shown) {
+                Doc.DNote t = c > 0 ? d.byUid(c) : null;
+                Line l = c == Chan.LINE_UP ? Line.UPPER : c == Chan.LINE_LOW ? Line.LOWER : t != null ? t.line : null;
+                if (l != null && !(l == Line.UPPER ? up : low).contains(b)) (l == Line.UPPER ? up : low).add(b);
+            }
+            if (up.isEmpty() && low.isEmpty()) low.add(b);
+        }
+        Doc.DLane lane = keys ? null : Chan.lane(d);
+        s.mark();
+        int nu = up.isEmpty() ? 0 : LineShake.apply(lane != null ? lane.upperEv : d.upperEv,
+            lane != null ? lane.upper : d.upper, 1f, up, level);
+        int nl = low.isEmpty() ? 0 : LineShake.apply(lane != null ? lane.lowerEv : d.lowerEv,
+            lane != null ? lane.lower : d.lower, -1f, low, level);
+        s.changed(false);
+        if (evCode < 0) closeEv();                                  // the line's event indices moved
+        String where = lane != null ? "轨道 " + laneName(lane.id) + " 的" : "";
+        String what = (nu > 0 ? where + "天线 " + nu + " 下" : "") + (nu > 0 && nl > 0 ? "、" : "")
+            + (nl > 0 ? where + "地线 " + nl + " 下" : "");
+        im.toast("判定线抖动「" + LineShake.label(level) + "」：" + (keys ? "选中的键那几拍，" : "第 " + Im.fmt(b) + " 拍，")
+            + what + "（Shift+J 换档）");
+    }
+
     /** Sets a field channel's value at the playhead: its keyframe there when it has keyframes, else its base. */
     void setAtPlayhead(int kind, float v) {
         java.util.List<Doc.Ev> list = Chan.list(s.doc, 0, kind);
@@ -2671,72 +2699,87 @@ final class EditorScreen implements CharterApp.View {
             + (keyed ? "，记在第 " + Im.fmt(kf.beat()) + " 拍" : "，整首"));
     }
 
-    /**
-     * T: joins the selected Drags into one 连线 (tether; its first may be a 水滴, 水流 or 浪花 before every Drag), or
-     * takes them out of the one they share.
-     */
-    void tether() {
-        ArrayList<Doc.DNote> drags = new ArrayList<>();
-        Doc.DNote head = null;
-        for (Doc.DNote n : s.selected()) {
-            if (n.type == NoteType.DRAG) drags.add(n);
-            else if ((n.type == NoteType.TAP || n.type == NoteType.HOLD || n.type == NoteType.UNIVERSAL)
-                && (head == null || n.judgement < head.judgement)) head = n;
-        }
-        if (head != null && !drags.isEmpty()) {
-            boolean first = true;
-            for (Doc.DNote n : drags) first &= n.judgement > head.judgement;
-            if (first) drags.add(0, head);
-        }
-        if (drags.size() < 2 && (drags.isEmpty() || drags.get(0).tether == 0)) {
-            im.toast("先选中两个以上的 drag（第一个也可以是水滴、水流或浪花），按 T 连成一串（再按一次断开）");
-            return;
-        }
-        int common = drags.get(0).tether, max = 0;
-        for (Doc.DNote n : drags) if (n.tether != common) common = 0;
-        for (Doc.DNote n : s.doc.notes) max = Math.max(max, n.tether);
-        s.mark();
-        for (Doc.DNote n : drags) n.tether = common > 0 ? 0 : max + 1;
-        s.changed(false);
-        im.toast(common > 0 ? "断开了这 " + drags.size() + " 个键的连线"
-            : "把 " + drags.size() + " 个键连成一串（连线 " + (max + 1) + "）");
-    }
-
-    /**
-     * 属性栏「link」: binds the selected 水滴 and 水流 of each beat into one 绑定多押 (game 8.45, chart key {@code link}),
-     * or unbinds them when they are all bound already (Kelvin 2026-12-10).
-     */
-    void link() {
-        java.util.TreeMap<Long, ArrayList<Doc.DNote>> beats = new java.util.TreeMap<>();
-        boolean allBound = true;
-        int max = 0;
-        for (Doc.DNote n : s.selected()) {
-            if (n.type != NoteType.TAP && n.type != NoteType.HOLD) continue;
-            beats.computeIfAbsent((long) Math.round(n.judgement * 1000.0), k -> new ArrayList<>()).add(n);
-            allBound &= n.link > 0;
-        }
-        beats.values().removeIf(l -> l.size() < 2);
-        if (beats.isEmpty()) {
-            im.toast("先选中同一拍的两个以上水滴或水流，再点 link（都已绑定时再点一次解开）");
-            return;
-        }
-        for (Doc.DNote n : s.doc.notes) max = Math.max(max, n.link);
-        s.mark();
-        int count = 0;
-        for (ArrayList<Doc.DNote> l : beats.values()) {
-            if (!allBound) max++;
-            for (Doc.DNote n : l) n.link = allBound ? 0 : max;
-            count += l.size();
-        }
-        s.changed(false);
-        im.toast(allBound ? "解开了 " + count + " 个键的绑定多押"
-            : "把 " + count + " 个键绑成 " + beats.size() + " 组多押（link）");
-    }
-
-    /** {@link #keySpot}, on the 轨道 grid. */
+    /** {@link #keySpot}, where the key being placed lands ({@link #snapSpot}). */
     private int spot(LaneLayout lay, float rx) {
         int q = keySpot(lay, rx);
-        return q < 0 ? q : onGrid(q, laneStep(), Math.max(0, lay.indexOf(1)) * SPOTS, (lay.count() - 1) * SPOTS);
+        return q < 0 ? q : snapSpot(laneIds(lay), q, placeType());
+    }
+
+    // Where a key goes along a line: one rule for placing, dragging (preview and note area) and the ‹ › buttons
+    // (Kelvin 2026-12-12: 「拖动是一套逻辑，点轨道箭头是另一套逻辑，直接放又是一套逻辑，吸附全部不一样」).
+
+    /** A lane's width in reference units: the step of the x grid on a 浪花 at 轨道 1/1. */
+    static final float CELL = 240f;
+
+    /** @return the ids of the preview's lanes, left to right (its spots count along them). */
+    static int[] laneIds(LaneLayout lay) {
+        int[] ids = new int[lay.count()];
+        for (int i = 0; i < ids.length; i++) ids[i] = lay.idAt(i);
+        return ids;
+    }
+
+    /** @return the index of lane {@code id} in {@code cols}, −1 if absent. */
+    static int indexIn(int[] cols, int id) {
+        for (int i = 0; i < cols.length; i++) if (cols[i] == id) return i;
+        return -1;
+    }
+
+    /** @return note {@code n}'s spot among the lanes {@code cols} (index × {@link #SPOTS} + its frac), −1 if none. */
+    static int spotOf(int[] cols, Doc.DNote n) {
+        int i = n.inLane() ? indexIn(cols, n.lane) : -1;
+        return i < 0 ? -1 : i * SPOTS + Math.round((Doc.betweenable(n.type) ? n.frac : 0f) * SPOTS);
+    }
+
+    /**
+     * @return spot {@code q} where a key of {@code type} lands among the lanes {@code cols}: on the 轨道 grid for the
+     *         keys that may sit between lanes ({@link Doc#betweenable}), on whole lanes for the rest
+     */
+    int snapSpot(int[] cols, int q, NoteType type) {
+        int last = Math.max(0, cols.length - 1) * SPOTS;
+        if (!Doc.betweenable(type)) return onGrid(q, SPOTS, 0, last);
+        return onGrid(q, laneStep(), Math.max(0, indexIn(cols, 1)) * SPOTS, last);
+    }
+
+    /** Puts note {@code n} at spot {@code q} among the lanes {@code cols} (whole lanes unless it may sit between). */
+    static void putAt(int[] cols, Doc.DNote n, int q) {
+        if (cols.length == 0) return;
+        q = MathUtils.clamp(q, 0, (cols.length - 1) * SPOTS);
+        boolean between = Doc.betweenable(n.type);
+        int i = between ? q / SPOTS : Math.round(q / (float) SPOTS);
+        n.lane = cols[i];
+        n.frac = between ? Math.round((q - i * SPOTS) / (float) SPOTS * 1e4f) / 1e4f : 0f;
+    }
+
+    /**
+     * @return the spots to move the notes that started at {@code starts}, so that the one pulled ({@code type}, from
+     *         {@code from}, pulled {@code raw} spots) lands where a placed key would ({@link #snapSpot}); none leaves
+     *         the lanes. A pulled note in no lane moves the rest by whole 轨道 steps.
+     */
+    int moveSpots(int[] cols, NoteType type, int from, int raw, Iterable<Integer> starts) {
+        int d;
+        if (from >= 0) d = snapSpot(cols, from + raw, type) - from;
+        else d = Math.round(raw / (float) laneStep()) * laneStep();
+        int last = Math.max(0, cols.length - 1) * SPOTS;
+        for (int q : starts) {
+            if (q < 0) continue;
+            d = Math.max(d, -q);
+            d = Math.min(d, last - q);
+        }
+        return d;
+    }
+
+    /**
+     * @return x (reference units) where a key on a 浪花 lands, within {@code lo} … {@code hi}: on the 轨道 grid with
+     *         a lane {@link #CELL} wide, lines through ±CELL / 2 like the lane centres
+     */
+    float snapSeaX(float x, float lo, float hi) {
+        float st = CELL * laneStep() / SPOTS;
+        return MathUtils.clamp(CELL * 0.5f + Math.round((x - CELL * 0.5f) / st) * st, lo, hi);
+    }
+
+    /** @return the move in x of a key on a 浪花 that started at {@code x0} and was pulled {@code raw}, as placed. */
+    float seaMove(float x0, float raw, float lo, float hi) {
+        return snapSeaX(x0 + raw, lo, hi) - x0;
     }
 
     /** 调线模式: a press on (or near) the 上线 or 下线 grabs it (with a lane picked, that lane's stretch of it). */
@@ -3320,6 +3363,7 @@ final class EditorScreen implements CharterApp.View {
         g.rect(0f, 56f, 64f, Gfx.H - 56f, Gfx.BAR);
         g.line(64f, 56f, 64f, Gfx.H, 1f, Gfx.LINE);
         for (int t = 0; t < TOOL_NAMES.length; t++) {
+            if (t == T_VEIL) continue;                          // 漩涡 removed 2026-12-12
             float y = TOOL_Y[t];
             boolean on = tool == t;
             boolean hv = im.hover(6f, y, 52f, TOOL_H);
@@ -3466,10 +3510,6 @@ final class EditorScreen implements CharterApp.View {
                 }
                 break;
             }
-            case T_VEIL:
-                g.disc(cx, cy, 10f, Gfx.TIDE, 0.18f);
-                g.circle(cx, cy, 10f, 1.6f, Gfx.TIDE);
-                break;
             default:
                 for (int i = 3; i >= 1; i--) g.disc(cx, cy, 4f + i * 3f, Gfx.FX, 0.16f);
                 g.disc(cx, cy, 5f, Gfx.FX, 0.6f);

@@ -22,26 +22,27 @@ import java.util.List;
 
 /**
  * 右边的属性面板：「谱面」（歌曲信息、难度、变速、检查）、「音符」（类型、时间、运动事件、拖拽残影、故障、扭曲）、
- * 「场地」（轨道、缩放、镜头平移、判定线）、「漩涡」、「水帘」和「事件」（事件区选中的那段事件或时间轴上的垂判切换）。滚轮、滚动条或
- * 按住空白处拖动都能滚动。写谱排版里没有右侧栏（Kelvin 2026-12-11）：选中音符、事件、垂判切换点、漩涡或水帘时，它
+ * 「场地」（轨道、缩放、镜头平移、判定线）、「水帘」和「事件」（事件区选中的那段事件或时间轴上的垂判切换）。滚轮、滚动条或
+ * 按住空白处拖动都能滚动。写谱排版里没有右侧栏（Kelvin 2026-12-11）：选中音符、事件、垂判切换点或水帘时，它
  * 占到事件区的位置上（不是浮窗，「选中按键…原来判定线的事件位置被按键弹窗所替代，不要弹窗了」），选中的东西没了就换回
  * 事件区；点右上角的图钉钉住后一直留着，× 或 Esc 关掉。写谱排版里没有顶上那排页签（Kelvin 2026-12-11：「有谱面信息这个按钮了…不要上面的
  * 那一行了」）：「谱面」页从顶栏「谱面信息」打开，「场地」页从左边栏「场地」打开，其它页跟着选中的东西出来。大预览和平板
- * 照旧是右侧栏，带页签。漩涡和水帘只调出现、消失、位置（和它的移动事件）、大小；形状在新建时定好，之后不能改（Kelvin
- * 2026-12-11「减少自由度」），旧谱里已有的角度、透明、模糊、故障、扭曲照样保留。
+ * 照旧是右侧栏，带页签。水帘只调出现、消失、位置（和它的移动事件）、大小；形状在新建时定好，之后不能改（Kelvin
+ * 2026-12-11「减少自由度」），旧谱里已有的角度、透明、模糊、故障、扭曲照样保留。漩涡页已在 2026-12-12 去掉。
  * The inspector on the right with five tabs: 谱面 (song texts, difficulty, tempo
  * map, offset, checks), 音符 (type, line, lane, timing, 假键, events, 不跟判定线, trail, glitch and distortion segments),
- * 场地 (lanes, global scale, camera frame, judgement lines), 漩涡 and 水帘 (veils and curtains: when they show,
+ * 场地 (lanes, global scale, camera frame, judgement lines), 水帘 (curtains: when they show,
  * where, their x / y events and how big; the shape is fixed when one is added) and 事件 (the event picked in the
  * event area or the 垂判 switch picked in the timeline). Every edit goes through the session's undo. The
  * panel scrolls with the wheel, its scrollbar or a drag on empty space. In the 写谱 layout it takes the event area's
  * place when something is picked and gives it back when that is gone, unless pinned (× or Esc close it); there it
- * has no tab row: 谱面 opens from the top bar's 谱面信息, 场地 from the rail.
+ * has no tab row: 谱面 opens from the top bar's 谱面信息, 场地 from the rail. The 漩涡 (veil) tab was removed on
+ * 2026-12-12.
  */
 final class Inspector {
-    static final int CHART = 0, NOTE = 1, FIELD = 2, VEIL = 3, CURTAIN = 4, EVENT = 5;
-    private static final String[] TABS = {"\u8c31\u9762", "\u97f3\u7b26", "\u573a\u5730", "\u6f29\u6da1",
-        "\u6c34\u5e18", "\u4e8b\u4ef6"};
+    static final int CHART = 0, NOTE = 1, FIELD = 2, CURTAIN = 3, EVENT = 4;
+    private static final String[] TABS = {"\u8c31\u9762", "\u97f3\u7b26", "\u573a\u5730", "\u6c34\u5e18",
+        "\u4e8b\u4ef6"};
     private static final String[] LINES = {"上线", "下线"}, LINES2 = {"天线", "地线"};
     /** The selected note's settings over its event columns ({@link #keyHead}): their height. */
     static final float KEY_HEAD = 112f;
@@ -224,8 +225,7 @@ final class Inspector {
         if (tab == CHART) chartTab();
         else if (tab == NOTE) noteTab();
         else if (tab == FIELD) fieldTab();
-        else if (tab == VEIL) veilTab(false);
-        else if (tab == CURTAIN) veilTab(true);
+        else if (tab == CURTAIN) veilTab();
         else if (tab == EVENT) eventTab();
         contentH = y - y0 + 30f;
         im.popClip();
@@ -711,7 +711,7 @@ final class Inspector {
         glitch(s, n.glitches, "n", n.judgement - 2f, n.judgement, "只影响画面，不影响判定。");
         divider();
         distortion(s, n.distortions, "n", n.judgement - 2f, n.judgement, NoteDistortion.DEFAULT_INTENSITY,
-            "键平常不扭曲（0）；1 = 和漩涡平常一样，2 = 两倍，最多 " + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
+            "键平常不扭曲（0）；1 = 默认强度，2 = 两倍，最多 " + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
         divider();
         actions();
     }
@@ -766,12 +766,8 @@ final class Inspector {
                 for (Doc.DNote n : sel) n.line = nl == 0 ? Line.UPPER : Line.LOWER;
                 s.changed(false);
             }
-            bx = CX + 172f;
+            y += 40f;
         }
-        // 绑定多押 and 连线 of the selection in one click (Kelvin 2026-12-10); a second click undoes them
-        if (im.button("m-link", bx, y, 96f, 32f, "link", Im.NORMAL, 13)) ed.link();
-        if (im.button("m-tether", bx + 104f, y, 96f, 32f, "tether", Im.NORMAL, 13)) ed.tether();
-        y += 40f;
         float sh = num("m-shift", "整体平移", 0f, "拍");
         if (!Float.isNaN(sh) && sh != 0f) {
             s.mark();
@@ -1013,18 +1009,42 @@ final class Inspector {
         s.changed(false);
     }
 
-    /** Moves the selected lane notes one lane left / right; past the edge adds a lane when lanes are unlimited. */
+    /**
+     * Moves the selected lane notes one 轨道 step left / right, {@code n} to the next place a placed key could take
+     * ({@link EditorScreen#snapSpot}) and the rest with it; past the edge adds a lane when lanes are unlimited.
+     */
     private void stepLane(Session s, Doc.DNote n, int dir) {
         Doc d = s.doc;
-        int i = d.laneIndex(n.lane) + dir;
-        int id;
-        if (i >= 0 && i < d.lanes.size()) id = d.lanes.get(i).id;
-        else if (d.laneCount > 0) return;
-        else {
-            id = dir < 0 ? d.lanes.get(0).id - 1 : d.lanes.get(d.lanes.size() - 1).id + 1;
+        int[] cols = new int[d.lanes.size()];
+        for (int i = 0; i < cols.length; i++) cols[i] = d.lanes.get(i).id;
+        int from = EditorScreen.spotOf(cols, n);
+        if (from < 0) return;
+        int st = Doc.betweenable(n.type) ? ed.laneStep() : EditorScreen.SPOTS;
+        int g = ed.snapSpot(cols, from, n.type);
+        int to = dir > 0 ? (g > from ? g : ed.snapSpot(cols, g + st, n.type))
+            : (g < from ? g : ed.snapSpot(cols, g - st, n.type));
+        if (to == from) {                                     // at the edge: a new lane there (unlimited lanes)
+            if (d.laneCount > 0 || d.lanes.isEmpty()) return;
+            int id = dir < 0 ? d.lanes.get(0).id - 1 : d.lanes.get(d.lanes.size() - 1).id + 1;
             if (id == 0) id = dir;
+            setLane(s, s.selected(), EditorScreen.laneName(id));   // the field's numbering (-3.5 … 3.5)
+            return;
         }
-        setLane(s, s.selected(), Integer.toString(id));
+        ArrayList<Integer> starts = new ArrayList<>();
+        ArrayList<Doc.DNote> sel = s.selected();
+        for (Doc.DNote m : sel) starts.add(EditorScreen.spotOf(cols, m));
+        int dl = to - from, last = (cols.length - 1) * EditorScreen.SPOTS;
+        for (int q : starts) {
+            if (q < 0) continue;
+            dl = Math.max(dl, -q);
+            dl = Math.min(dl, last - q);
+        }
+        if (dl == 0) return;
+        s.mark();
+        for (int k = 0; k < sel.size(); k++) {
+            if (starts.get(k) >= 0) EditorScreen.putAt(cols, sel.get(k), starts.get(k) + dl);
+        }
+        s.changed(false);
     }
 
     private void setDuration(Session s, Doc.DNote n, float du) {
@@ -1046,6 +1066,34 @@ final class Inspector {
         caption(s.doc.flowFall ? "正常下落 = 流速 BPM 的 2 拍内从 " + dist(Doc.SPAWN) + " 落到判定线（统一流速，换掉移动事件）"
             : "正常下落 = 2 拍内从 " + dist(Doc.SPAWN) + " 落到判定线（换掉移动事件）");
         if (tp >= 0) applyTemplate(s, sel, tp);
+        title("判定线抖动  J", "Shift+J 换档");
+        shakeRow();
+        caption("在选中的键那几拍把它们所在的线整条顶一下再弹回来（天线往上、地线往下，绑定的键算浪花那条线），一步撤销。"
+            + "数字是幅度（屏幕高 1200）。");
+    }
+
+    /**
+     * 判定线抖动 (Kelvin 2026-12-13): a button per level, doing what J does ({@link EditorScreen#shake}) at that level;
+     * the level last used is lit, and J uses it.
+     */
+    private void shakeRow() {
+        int n = LineShake.NAMES.length;
+        float bw = (CW - 6f * (n - 1)) / n;
+        for (int i = 0; i < n; i++) {
+            if (im.button(new Im.Pair("shake", i), CX + i * (bw + 6f), y, bw, 30f, LineShake.label(i),
+                i == ed.shakeLevel ? Im.ON : Im.NORMAL, 12)) ed.shake(i);
+        }
+        y += 38f;
+    }
+
+    /** The 场地 page's 判定线抖动 card: {@link #shakeRow} at the playhead on the lines shown. */
+    private void shakeCard() {
+        title("判定线抖动  J", "Shift+J 换档");
+        shakeRow();
+        caption("点一档 = 在播放头这一拍把事件区显示的天线 / 地线整条顶一下再弹回来（天线往上、地线往下）；事件区上面点亮了"
+            + "某条轨道，就只抖那条轨道那一段。亮着的那档是 J 用的。选中键时 = 在这些键那几拍抖它们所在的线。播放时也能按 J "
+            + "跟着音乐打（吸附到拍数格）。数字是幅度（屏幕高 1200）：轻、中、重 0.42 拍回来，重音 0.8 拍内回弹两下。"
+            + "和原来的事件拼在一起，只改抖动那一小段；已经有抖动的地方会叠上去（按错了 Ctrl+Z）。");
     }
 
     /** @return a distance for a label: at most 2 decimals, no trailing zeros (1080, 1555.56). */
@@ -2120,7 +2168,7 @@ final class Inspector {
                 glitch(s, n.glitches, "n", n.judgement - 2f, n.judgement, "只影响画面，不影响判定。");
             } else if (page == KP_DIST) {
                 distortion(s, n.distortions, "n", n.judgement - 2f, n.judgement, NoteDistortion.DEFAULT_INTENSITY,
-                    "键平常不扭曲（0）；1 = 和漩涡平常一样，2 = 两倍，最多 " + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
+                    "键平常不扭曲（0）；1 = 默认强度，2 = 两倍，最多 " + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
             } else {
                 more(s, s.selected(), n);
             }
@@ -2557,6 +2605,8 @@ final class Inspector {
             vjCard(s, d);
             divider();
             globalRows(s, d);
+            divider();
+            shakeCard();
             return;                                  // 写谱: no 轨道 part (Kelvin 2026-12-10: 「轨道那部分不要了」)
         }
         title("轨道", ids.length + " 条");
@@ -2629,6 +2679,8 @@ final class Inspector {
         lineRow(s, 1, "下线 y", Gfx.GND);
         caption("高度从屏幕底往上量，100% = 一个屏幕高。判定区 = 线上下各 " + Chan.show(Chan.UP, GameEngine.ZONE_HALF)
             + "（跟着线动）");
+        divider();
+        shakeCard();
     }
 
     /** 全局缩放 and 镜头平移, whole-song values with their events. */
@@ -3097,17 +3149,17 @@ final class Inspector {
         if (LINE_IDS[k].equals(open)) evEditor(LINE_IDS[k], list, null, CH_LINE, base, sc);
     }
 
-    // ================================================================== 漩涡
+    // ================================================================== 水帘
 
     /**
-     * 漩涡 (§6.10, Kelvin 2026-10-23) or 水帘 (CHART_FORMAT §6.1, Kelvin 2026-10-31: a curtain blurs everything under
-     * it, the HUD too, and is never judged): every one in a list, a circle or a polygon added at the playhead, and the
-     * selected one's shape, place, time, events, glitch and distortion (a curtain's blur too).
+     * 水帘 (CHART_FORMAT §6.1, Kelvin 2026-10-31: a curtain blurs everything under it, the HUD too, and is never
+     * judged): every one in a list, a circle or a polygon added at the playhead, and the selected one's shape, place,
+     * time, events, glitch, distortion and blur. (The 漩涡 page it once shared was removed on 2026-12-12.)
      */
-    private void veilTab(boolean curtain) {
+    private void veilTab() {
         Session s = ed.s;
-        List<Doc.DVeil> list = curtain ? s.doc.curtains : s.doc.veils;
-        String name = curtain ? "\u6c34\u5e18" : "\u6f29\u6da1";
+        List<Doc.DVeil> list = s.doc.curtains;
+        String name = "\u6c34\u5e18";
         title(name, list.isEmpty() ? null : list.size() + " \u5757");
         for (int i = 0; i < list.size(); i++) {
             Doc.DVeil v = list.get(i);
@@ -3134,11 +3186,11 @@ final class Inspector {
             if (v.polygon) v.points = ring(6, Veil.DEFAULT_RADIUS);
             v.start = ed.snap(ed.beat);
             v.end = v.start + 8f;
-            (curtain ? s.doc.curtains : s.doc.veils).add(v);
+            s.doc.curtains.add(v);
             s.veilSel = v.uid;
             s.changed(false);
         }
-        caption((curtain ? "水帘只模糊覆盖画面，不参与判定" : "漩涡会阻挡判定")
+        caption("水帘只模糊覆盖画面，不参与判定"
             + "；形状在新建时选好（圆形或多边形），之后只调出现、消失、位置和大小。");
         Doc.DVeil v = s.doc.veilByUid(s.veilSel);
         if (v == null || !list.contains(v)) return;

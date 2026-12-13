@@ -89,9 +89,7 @@ public final class Doc {
      */
     public final ArrayList<float[]> vjudge = new ArrayList<>();
     public final ArrayList<DNote> notes = new ArrayList<>();
-    /** Veils in file order (§6.10). */
-    public final ArrayList<DVeil> veils = new ArrayList<>();
-    /** Curtains (水帘, CHART_FORMAT §6.1) in file order: veils that only blur what is under them. */
+    /** Curtains (水帘, CHART_FORMAT §6.1) in file order: shapes that only blur what is under them. */
     public final ArrayList<DVeil> curtains = new ArrayList<>();
 
     private static int nextUid = 1;
@@ -287,9 +285,10 @@ public final class Doc {
     }
 
     /**
-     * A veil (§6.10, Kelvin 2026-10-23): a circle or a polygon anywhere on the field; a finger pressed inside it
-     * while it shows judges nothing until it lifts. {@code start}/{@code end} are NaN when unbounded; {@code points}
-     * holds x0, y0, x1, y1, … measured from the centre (y up). {@code uid} stays the same across copies.
+     * A curtain (水帘, CHART_FORMAT §6.1): a circle or a polygon anywhere on the field that blurs what is under it and
+     * never judges (the class kept the name of the veils, 漩涡, removed on 2026-12-12). {@code start}/{@code end} are
+     * NaN when unbounded; {@code points} holds x0, y0, x1, y1, … measured from the centre (y up). {@code uid} stays
+     * the same across copies.
      */
     public static final class DVeil {
         public final int uid;
@@ -419,13 +418,6 @@ public final class Doc {
         public static final float NO_SPAN = -1f;
         /** The length shown for a 浪花 with no {@code "width"} (the window's width, two screens). */
         public static final float DEFAULT_SPAN = 3840f;
-        /**
-         * 连线 (game 8.45, chart key {@code tether}): notes with the same number ≥ 1 are one chain of DRAGs (its first
-         * may be a TAP, HOLD or 浪花); 0 = none.
-         */
-        public int tether;
-        /** 绑定多押 (game 8.45 §5.6, chart key {@code link}): TAPs and HOLDs with one number on one beat judge as one. */
-        public int link;
 
         /**
          * @return true when the fake flag applies to this type (水滴, 水流, Drag, 水雷, 浪花 / 潮汐 and their mines; Drag since
@@ -533,8 +525,6 @@ public final class Doc {
             n.seaX = seaX;
             n.spanX = spanX;
             n.spanW = spanW;
-            n.tether = tether;
-            n.link = link;
             copyAll(alpha, n.alpha);
             copyAll(heightEv, n.heightEv);
             for (DTrail t : trails) n.trails.add(t.copy());
@@ -655,7 +645,6 @@ public final class Doc {
         for (LNode n : lowerNodes) d.lowerNodes.add(n.copy());
         for (float[] v : vjudge) d.vjudge.add(v.clone());
         for (DNote n : notes) d.notes.add(n.copy(true));
-        for (DVeil v : veils) d.veils.add(v.copy(true));
         for (DVeil v : curtains) d.curtains.add(v.copy(true));
         return d;
     }
@@ -666,7 +655,6 @@ public final class Doc {
     }
 
     public DVeil veilByUid(int uid) {
-        for (DVeil v : veils) if (v.uid == uid) return v;
         for (DVeil v : curtains) if (v.uid == uid) return v;
         return null;
     }
@@ -1108,11 +1096,10 @@ public final class Doc {
         sortLanes();
     }
 
-    /** @return the last beat any note, veil end or tempo change uses (0 for an empty chart). */
+    /** @return the last beat any note, curtain end or tempo change uses (0 for an empty chart). */
     public float lastBeat() {
         float b = 0f;
         for (DNote n : notes) b = Math.max(b, n.end());
-        for (DVeil v : veils) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
         for (DVeil v : curtains) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
         for (Seg s : bpms) b = Math.max(b, s.beat);
         return b;
@@ -1348,8 +1335,6 @@ public final class Doc {
         for (Note n : c.notes()) {
             DNote x = new DNote(n.type(), n.line(), n.laneId(), n.judgement());
             x.duration = n.type() == NoteType.DRAG ? 0f : n.duration();
-            x.tether = n.tether();
-            x.link = n.link();
             if (n.between()) x.frac = n.laneFrac();
             made.put(n, x);
             x.height = n.height();
@@ -1406,7 +1391,6 @@ public final class Doc {
             key.bound = tide.uid;
             key.seaX = n.x();
         }
-        for (Veil v : c.veils()) d.veils.add(readVeil(v));
         for (Veil v : c.curtains()) {
             DVeil x = readVeil(v);
             x.blur = v.blur();
@@ -1417,7 +1401,7 @@ public final class Doc {
         return d;
     }
 
-    /** One veil (or curtain) of the game's chart as the editor keeps it. */
+    /** One curtain of the game's chart as the editor keeps it (its blur is read by the caller). */
     private static DVeil readVeil(Veil v) {
         DVeil x = new DVeil();
         x.polygon = v.shape() == Veil.Shape.POLYGON;
@@ -1630,14 +1614,6 @@ public final class Doc {
         nodes(b, "lowerNodes", lowerNodes);
         b.append("\n  }");
         // only when there are some, after LineEvents (ChartMapper.write does the same)
-        if (!veils.isEmpty()) {
-            b.append(",\n  \"veils\": [\n");
-            for (int i = 0; i < veils.size(); i++) {
-                veil(b, veils.get(i));
-                b.append(i + 1 < veils.size() ? ",\n" : "\n");
-            }
-            b.append("  ]");
-        }
         if (!curtains.isEmpty()) {
             b.append(",\n  \"curtains\": [\n");
             for (int i = 0; i < curtains.size(); i++) {
@@ -1822,8 +1798,6 @@ public final class Doc {
             if (n.orbitRigid) b.append(", \"orbitRigid\": true");
         }
         if (n.fake && n.canFake()) b.append(", \"fake\": true");
-        if (n.tether > 0) b.append(", \"tether\": ").append(n.tether);
-        if (n.link > 0) b.append(", \"link\": ").append(n.link);
         b.append(", \"DisappearEvents\": ");
         events(b, n.alpha, "Opacity");
         if (sus && !n.heightEv.isEmpty()) {

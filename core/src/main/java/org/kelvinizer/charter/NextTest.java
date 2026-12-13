@@ -17,12 +17,12 @@ import java.util.TreeSet;
 
 /**
  * 新制谱器「写谱」布局的自测（{@code -Dkk.nexttest=<文件夹>}）：打开曲库里第一首有谱面的歌，在音符区放键，给地线记
- * 关键帧、调线、一轨平移，加垂判切换、倾斜和 drag 连线，几条线并排看，切大预览，截图，存盘后重新读回来核对新字段；
+ * 关键帧、调线、一轨平移，加垂判切换、倾斜和两个 drag，几条线并排看，切大预览，截图，存盘后重新读回来核对新字段；
  * 再试音符区拖键整体平移、浪花列表的滚动条、底部垂判一行（点、拖、右键删、双击加）、事件区跟着天线 / 地线和勾选
  * 轨道（记关键帧、调线只动这条轨道），然后退出。
  *
  * <p>Self-test of the new editor's 写谱 layout: opens the first song with a chart, places a key in the note area,
- * keys the lower line, drags it in 调线 mode, pans one lane, adds a 垂判 switch, a tilt and a tether, shows two lines
+ * keys the lower line, drags it in 调线 mode, pans one lane, adds a 垂判 switch, a tilt and two drags, shows two lines
  * side by side and the big preview, takes screenshots, saves, reads the file back to check the new fields, then
  * drags a key in the note area as a whole, drags the 浪花 list's scrollbar, works the 垂判 row and the event area's
  * line and lane row (a ticked lane keyed and lifted alone), and quits.
@@ -35,7 +35,6 @@ final class NextTest {
     private final StringBuilder log = new StringBuilder();
     private int frame, notes0, fails;
     private int[] pending;
-    private Doc.DNote linkA, linkB;
     private float cam0, lineY, j0, mv0, px, py, lx, ly;
     private Library.Song song;
     private Library.Diff diff;
@@ -219,14 +218,11 @@ final class NextTest {
                 drags.add(e.s.single());
                 e.s.select(drags.get(0), false);
                 e.s.select(drags.get(1), true);
-                e.s.select(placed, true);                                   // a 水滴 can start the chain
+                e.s.select(placed, true);
                 break;
-            case 79: key(Input.Keys.T); break;
             case 81:
-                check("T tethers a 水滴 and two drags", drags.get(0).type == NoteType.DRAG
-                    && drags.get(1).type == NoteType.DRAG && drags.get(0).tether > 0
-                    && drags.get(0).tether == drags.get(1).tether && placed.tether == drags.get(0).tether,
-                    "tether " + placed.tether + ", " + drags.get(0).tether + ", " + drags.get(1).tether);
+                check("the drag tool placed two drags", drags.get(0).type == NoteType.DRAG
+                    && drags.get(1).type == NoteType.DRAG, drags.get(0).type + ", " + drags.get(1).type);
                 break;
             case 84: e.showLine(Chan.LINE_UP, true); break;
             case 88: e.showLine(Chan.LINE_LOW, false); break;
@@ -242,7 +238,6 @@ final class NextTest {
                 key(Input.Keys.A);
                 break;
             case 98: {
-                placed.link = 3;                                             // 绑定多押 is kept on save
                 int whole = 0;
                 for (Doc.DNote n : d.notes) {
                     if (!n.canSpan()) continue;
@@ -330,34 +325,7 @@ final class NextTest {
                 check("a double click adds the other state", d.vjudge.size() == 3 && d.vjudge.get(1)[0] == 48f
                     && d.vjudge.get(1)[1] == 0f, "switches " + d.vjudge.size());
                 break;
-            // link: two 水滴 / 水流 on one beat, bound and unbound
-            case 148: {
-                linkA = linkB = null;
-                for (Doc.DNote a : d.notes) {
-                    if (a.type != NoteType.TAP && a.type != NoteType.HOLD || a.link != 0) continue;
-                    for (Doc.DNote b : d.notes) {
-                        if (b != a && b.judgement == a.judgement && b.link == 0
-                            && (b.type == NoteType.TAP || b.type == NoteType.HOLD)) linkB = b;
-                    }
-                    if (linkB != null) {
-                        linkA = a;
-                        break;
-                    }
-                }
-                if (linkA == null) break;
-                e.s.sel.clear();
-                e.s.select(linkA, false);
-                e.s.select(linkB, true);
-                e.link();
-                break;
-            }
-            case 149:
-                check("link binds two keys on one beat", linkA != null && linkA.link > 0 && linkA.link == linkB.link,
-                    linkA == null ? "no pair" : "links " + linkA.link + ", " + linkB.link);
-                if (linkA != null) e.link();
-                break;
             case 150:
-                check("link again unbinds them", linkA != null && linkA.link == 0 && linkB.link == 0, "");
                 e.s.sel.clear();
                 e.seekBeat(32f);
                 break;
@@ -679,7 +647,7 @@ final class NextTest {
             case 57: shot("n4a_event_editor"); break;
             case 61: shot("n5_vjudge"); break;
             case 69: shot("n6_tilt"); break;
-            case 82: shot("n7_tether"); break;
+            case 82: shot("n7_drags"); break;
             case 86: shot("n8_two_lines"); break;
             case 92: shot("n9_big_preview"); break;
             case 103: shot("n10_saved"); break;
@@ -727,17 +695,9 @@ final class NextTest {
     private void roundTrip(EditorScreen e) {
         try {
             Doc a = e.s.doc, b = Session.open(app.lib, song, diff.d).doc;
-            int ta = 0, tb = 0;
-            for (Doc.DNote n : a.notes) if (n.tether > 0) ta++;
-            for (Doc.DNote n : b.notes) if (n.tether > 0) tb++;
             check("save keeps 垂判", b.vjudge.size() == a.vjudge.size(), a.vjudge.size() + " → " + b.vjudge.size());
             check("save keeps 倾斜", b.lowerRotEv.size() == a.lowerRotEv.size() && b.lowerRotEv.size() > 0,
                 a.lowerRotEv.size() + " → " + b.lowerRotEv.size());
-            check("save keeps tether", tb == ta && tb >= 3, ta + " → " + tb);
-            int la = 0, lb = 0;
-            for (Doc.DNote n : a.notes) if (n.link == 3) la++;
-            for (Doc.DNote n : b.notes) if (n.link == 3) lb++;
-            check("save keeps link", la == 1 && lb == 1, la + " → " + lb);
             check("save keeps line keys", b.lowerEv.size() == a.lowerEv.size(), a.lowerEv.size() + " → "
                 + b.lowerEv.size());
             check("save keeps notes", b.notes.size() == a.notes.size(), a.notes.size() + " → " + b.notes.size());

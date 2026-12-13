@@ -3,17 +3,14 @@ package org.kelvinizer.charter;
 import org.kelvinizer.elements.Chart;
 import org.kelvinizer.elements.Events;
 import org.kelvinizer.elements.Lane;
-import org.kelvinizer.elements.LaneLayout;
 import org.kelvinizer.elements.Note;
 import org.kelvinizer.elements.NoteOrbit;
 import org.kelvinizer.elements.NoteTrail;
 import org.kelvinizer.elements.NoteType;
-import org.kelvinizer.elements.Veil;
 import org.kelvinizer.gameplay.CharterPreview;
 import org.kelvinizer.gameplay.Field;
 import org.kelvinizer.gameplay.GameEngine;
 import org.kelvinizer.gameplay.NoteShapes;
-import org.kelvinizer.gameplay.Veils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -24,9 +21,9 @@ import java.util.List;
  * taps and hold heads inside a LANE MINE block, and judged notes of its line inside a TIDE STREAM MINE's (a WARN,
  * like the game's laneMineConflicts; mines may stack anywhere since Kelvin 2026-10-22), notes the game did not build,
  * taps / holds stacked on one lane and beat (an INFO: allowed since game 7.166, one finger each),
- * overlapping events and trails over the copy limit, notes whose whole judgement zone a veil covers, polygon veils and
- * curtains the game drops, and 物件坐标冲突 on orbiting keys. Each item keeps the notes (or the veil) it is about, so
- * 跳到 can select them. 假键 (fake keys) are counted apart and left out of the veil and block checks.
+ * overlapping events and trails over the copy limit, polygon curtains (水帘) the game drops, and 物件坐标冲突 on
+ * orbiting keys. Each item keeps the notes (or the curtain) it is about, so 跳到 can select them. 假键 (fake keys)
+ * are counted apart and left out of the block checks.
  */
 final class Checks {
     /** INFO lines are listed but not counted as problems. */
@@ -37,7 +34,7 @@ final class Checks {
         String text;
         final ArrayList<Integer> uids = new ArrayList<>();
         float beat = Float.NaN;
-        /** The veil the item is about (0 = none): 跳到 selects it. */
+        /** The curtain the item is about (0 = none): 跳到 selects it. */
         int veil;
 
         Item(int level, String text) {
@@ -83,11 +80,9 @@ final class Checks {
 
         Item def = new Item(WARN, null), dup = new Item(ERROR, null), trail = new Item(WARN, null);
         Item mines = new Item(WARN, null), overlap = new Item(WARN, null), hidden = new Item(INFO, null);
-        Item early = new Item(ERROR, null), gone = new Item(ERROR, null), veiled = new Item(WARN, null);
+        Item early = new Item(ERROR, null), gone = new Item(ERROR, null);
         int conflicts = 0, tideConflicts = 0, overlaps = 0;
         ArrayList<Item> orbits = new ArrayList<>();
-        Veil[] veils = chart != null ? chart.veils() : new Veil[0];
-        LaneLayout lay = veils.length > 0 ? new LaneLayout(chart) : null;
         for (Doc.DNote n : doc.notes) {
             if (n.fake && n.canFake()) fakes++;                    // 假键 are not notes of the chart (game 7.167)
             else counts[n.type.ordinal()]++;
@@ -115,8 +110,7 @@ final class Checks {
                 overlaps += o;
                 overlap.add(n);
             }
-            boolean real = !(n.fake && n.canFake());               // a 假键 is never judged: no veil or block checks
-            if (real && lay != null && n.type.judged() && zoneVeiled(chart, lay, veils, n)) veiled.add(n);
+            boolean real = !(n.fake && n.canFake());               // a 假键 is never judged: no block checks
             if (pv != null && n.polar() && n.orbitConflict == NoteOrbit.CONFLICT_UNSET) {
                 Item it = orbitConflict(chart, pv, n, g);
                 if (it != null) orbits.add(it);
@@ -190,11 +184,6 @@ final class Checks {
             gone.text = gone.uids.size() + " 个音符在轨道删除后（轨道已经没了，手机上打不到）";
             items.add(gone);
         }
-        if (!veiled.uids.isEmpty()) {
-            veiled.text = veiled.uids.size() + " 个音符判定时整个判定区都被漩涡盖住（打不到）";
-            items.add(veiled);
-        }
-        fewPoints(items, doc.veils, "漩涡");
         fewPoints(items, doc.curtains, "水帘");
         if (!trail.uids.isEmpty()) {
             trail.text = trail.uids.size() + " 个拖拽残影超过 " + NoteTrail.MAX_TRAIL_COPIES + " 个副本（只画 "
@@ -318,11 +307,6 @@ final class Checks {
         return 1;
     }
 
-    /**
-     * @return true when, at its judgement, every point of n's judgement zone on screen lies in a showing veil: its
-     *         lane (a TIDE: the whole width) across its line's zone ({@link GameEngine#ZONE_HALF} each way), sampled
-     *         on a 9 × 9 grid of reference points with the game's own test ({@link Veils#containsAny})
-     */
     /** Warns about every polygon in {@code list} with fewer than 3 usable points (the game drops it). */
     private static void fewPoints(List<Item> items, List<Doc.DVeil> list, String kind) {
         for (int i = 0; i < list.size(); i++) {
@@ -333,28 +317,6 @@ final class Checks {
             if (Float.isFinite(v.start)) it.beat = v.start;
             items.add(it);
         }
-    }
-
-    private static boolean zoneVeiled(Chart c, LaneLayout lay, Veil[] veils, Doc.DNote n) {
-        float b = n.judgement;
-        float x0 = LaneLayout.VIEW_LEFT, x1 = LaneLayout.VIEW_RIGHT;
-        if (n.inLane()) {
-            lay.update(b, LaneLayout.VIEW_LEFT, LaneLayout.VIEW_RIGHT, 1f);
-            int i = lay.indexOf(n.lane);
-            if (i < 0 || !lay.active(i)) return false;
-            x0 = Math.max(x0, lay.left(i));
-            x1 = Math.min(x1, lay.right(i));
-        }
-        float ly = c.lineEvents().yAt(n.line, b);
-        float y0 = Math.max(0f, ly - GameEngine.ZONE_HALF), y1 = Math.min(Field.REF_H, ly + GameEngine.ZONE_HALF);
-        if (x1 <= x0 || y1 <= y0) return false;
-        for (int i = 0; i <= 8; i++) {
-            for (int j = 0; j <= 8; j++) {
-                float x = Field.x(x0 + (x1 - x0) * i / 8f), y = Field.y(y0 + (y1 - y0) * j / 8f);
-                if (!Veils.containsAny(veils, x, y, b)) return false;
-            }
-        }
-        return true;
     }
 
     /** @return the global event lists by channel: upper line, lower line, camera frame, global lane scale. */

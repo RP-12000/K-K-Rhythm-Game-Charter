@@ -403,7 +403,7 @@ final class AutoTest {
             case 231: newSong(); break;
             case 233: app.im.keyDown(Input.Keys.ENTER); break;     // BPM 120 → 新建
             case 235: newSongOpened(); break;
-            case 238: if (e != null) veilSetup(e); break;          // 漩涡 and 扭曲 (Kelvin 10-23)
+            case 238: if (e != null) veilSetup(e); break;          // 水帘 shapes and 扭曲 (was 漩涡, Kelvin 10-23)
             case 239:
                 if (e != null) {
                     veilChecks(e);
@@ -414,10 +414,10 @@ final class AutoTest {
                     holdStill(e);
                 }
                 break;
-            case 240: app.im.keyDown(Input.Keys.NUM_9); break;      // 漩涡 tool (Kelvin 2026-11-01)
+            case 240: app.im.keyDown(Input.Keys.NUM_0); break;      // 水帘 tool (漩涡 removed 2026-12-12)
             case 241:
                 if (e != null) {
-                    veilsBefore = e.s.doc.veils.size();
+                    veilsBefore = e.s.doc.curtains.size();
                     click(Math.round(EditorScreen.ux(Field.x(200f))), Math.round(EditorScreen.uy(Field.y(1000f))));
                 }
                 break;
@@ -425,11 +425,10 @@ final class AutoTest {
                 if (e != null) {
                     veilTool(e);
                     e.undo();
-                    e.mantleCurtain = true;
                     e.setTool(EditorScreen.T_VEIL);
-                    log("curtain tool: tab " + e.insp.tab + " (expect 4)");
+                    log("removed 漩涡 tool ignored: tool " + e.tool + " (expect 10)");
                     e.setTool(EditorScreen.T_SELECT);
-                    e.insp.tab = Inspector.VEIL;
+                    e.insp.tab = Inspector.CURTAIN;
                     app.im.keyDown(Input.Keys.N);
                     e.s.veilSel = circleUid;
                 }
@@ -444,7 +443,7 @@ final class AutoTest {
             case 245:
                 if (e != null) {
                     log("N again: " + e.tool + " (expect 0)");
-                    e.insp.tab = Inspector.VEIL;
+                    e.insp.tab = Inspector.CURTAIN;
                 }
                 break;
             case 246:                                               // drag the hexagon by its centre
@@ -693,7 +692,7 @@ final class AutoTest {
 
     private int polyUid, circleUid, distUid;
 
-    /** 漩涡 and 扭曲 (Kelvin 2026-10-23): two veils over three falling notes, one note distorted; save → read back. */
+    /** Curtain shapes and 扭曲 (the 漩涡 test of Kelvin 2026-10-23): two curtains over three notes, one distorted. */
     private void veilSetup(EditorScreen e) {
         Doc d = e.s.doc;
         float p = 4f;                                               // the playhead in the shots
@@ -706,7 +705,7 @@ final class AutoTest {
             distUid = n.uid;
         }
         Doc.DNote dn = d.byUid(distUid);
-        Doc.DDist x = new Doc.DDist();                               // twice the veil's wobble while it falls
+        Doc.DDist x = new Doc.DDist();                               // twice the default wobble while it falls
         x.from = dn.judgement - 2f;
         x.to = dn.judgement;
         x.intensity = 2f;
@@ -726,14 +725,14 @@ final class AutoTest {
         Doc.DDist w = new Doc.DDist();
         w.intensity = 2f;
         b.distortions.add(w);
-        d.veils.add(a);
-        d.veils.add(b);
+        d.curtains.add(a);
+        d.curtains.add(b);
         polyUid = a.uid;
         circleUid = b.uid;
         e.s.changed(false);
         e.seekBeat(p);
         e.s.veilSel = a.uid;
-        e.insp.tab = Inspector.VEIL;
+        e.insp.tab = Inspector.CURTAIN;
         try {
             FileHandle f = Gdx.files.absolute(dir).child("veil_roundtrip.json");
             String json = d.toJson();
@@ -741,9 +740,9 @@ final class AutoTest {
             Chart c = ChartMapper.read(f, null, null);
             Doc back = Doc.fromChart(c);
             Doc.readRelFlags(back, f);
-            Doc.DVeil bb = back.veils.size() > 1 ? back.veils.get(1) : null;
-            log("veil round trip: " + c.veils().length + " veils, " + (c.veils().length > 0
-                ? c.veils()[0].pointCount() : 0) + " points, circle distortion "
+            Doc.DVeil bb = back.curtains.size() > 1 ? back.curtains.get(1) : null;
+            log("curtain shape round trip: " + c.curtains().length + " curtains, " + (c.curtains().length > 0
+                ? c.curtains()[0].pointCount() : 0) + " points, circle distortion "
                 + (bb != null && !bb.distortions.isEmpty() ? Doc.num(bb.distortions.get(0).intensity) : "-")
                 + ", identical json " + json.equals(back.toJson()) + " (expect 2, 6, 2, true)");
         } catch (Exception ex) {
@@ -751,35 +750,31 @@ final class AutoTest {
         }
     }
 
-    /** The two veil checks, with a 2-point polygon and a veil over the whole field added and removed again. */
+    /** The curtain check, with a 2-point polygon added and removed again. */
     private void veilChecks(EditorScreen e) {
         Doc d = e.s.doc;
         Doc.DVeil bad = new Doc.DVeil();
         bad.polygon = true;
         bad.points = new float[]{0f, 0f, 100f, 0f};
-        Doc.DVeil big = new Doc.DVeil();
-        big.radius = 1500f;
-        d.veils.add(bad);
-        d.veils.add(big);
+        d.curtains.add(bad);
         e.s.changed(false);
         e.checks.update(e.s);
-        StringBuilder r = new StringBuilder("veil checks:");
+        StringBuilder r = new StringBuilder("curtain checks:");
         for (Checks.Item it : e.checks.items) {
-            if (it.text != null && it.text.contains("漩涡")) r.append(" [").append(it.text).append(']');
+            if (it.text != null && it.text.contains("水帘")) r.append(" [").append(it.text).append(']');
         }
-        log(r + " (expect 3 notes covered, the 3rd veil a polygon without 3 points)");
-        d.veils.remove(bad);
-        d.veils.remove(big);
+        log(r + " (expect the 3rd curtain a polygon without 3 points)");
+        d.curtains.remove(bad);
         e.s.changed(false);
     }
 
     /**
      * 水帘 (Kelvin 2026-10-31): a curtain with a blur and a blur event survives the editor's text, the v5 save and the
-     * reopen, and the preview's chart has it as a curtain, not a veil.
+     * reopen, and the preview's chart has it as a curtain.
      */
     private void curtains(EditorScreen e) {
         Doc d = e.s.doc;
-        int veilsBefore = d.veils.size();
+        int before = d.curtains.size();
         Doc.DVeil c = new Doc.DVeil();
         c.radius = 300f;
         c.start = 0f;
@@ -795,12 +790,13 @@ final class AutoTest {
                 org.kelvinizer.elements.ChartUpgrade.upgrade("curtain.json", v4.getBytes("UTF-8"));
             Doc back = Doc.fromChart(ChartMapper.read(new java.io.ByteArrayInputStream(r.json.getBytes("UTF-8")),
                 "curtain.json", org.kelvinizer.elements.SongInfo.of(pc)));
-            Doc.DVeil b = back.curtains.isEmpty() ? null : back.curtains.get(0);
-            log("curtains: preview " + pc.curtains().length + " curtain, " + pc.veils().length + " veils, blur at 2 "
-                + Im.fmt(pc.curtains().length > 0 ? pc.curtains()[0].blurAt(2f) : -1f) + ", read back "
-                + back.curtains.size() + " curtain blur " + (b != null ? Im.fmt(b.blur) + " with " + b.blurEv.size()
-                + " event" : "-") + ", veils " + back.veils.size() + ", problems " + r.problems + " (expect 1, "
-                + veilsBefore + ", 12, 1, 24, 1, " + veilsBefore + ", [])");
+            Doc.DVeil b = back.curtains.size() <= before ? null : back.curtains.get(before);
+            int n = pc.curtains().length;
+            log("curtains: preview " + n + " curtains, blur at 2 "
+                + Im.fmt(n > before ? pc.curtains()[before].blurAt(2f) : -1f) + ", read back "
+                + back.curtains.size() + " curtains, blur " + (b != null ? Im.fmt(b.blur) + " with " + b.blurEv.size()
+                + " event" : "-") + ", problems " + r.problems + " (expect " + (before + 1) + ", 12, " + (before + 1)
+                + ", 24, 1, [])");
         } catch (Exception ex) {
             log("curtains failed: " + ex);
         }
@@ -814,12 +810,13 @@ final class AutoTest {
      */
     private int veilsBefore;
 
-    /** Key 9 picks the 漩涡 tool and opens its tab; a click off the veils adds a round one centred there. */
+    /** Key 0 picks the 水帘 tool and opens its tab; a click off the curtains adds a round one centred there. */
     private void veilTool(EditorScreen e) {
-        Doc.DVeil v = e.s.doc.veils.isEmpty() ? null : e.s.doc.veils.get(e.s.doc.veils.size() - 1);
-        log("veil tool: tool " + e.tool + ", tab " + e.insp.tab + ", veils +" + (e.s.doc.veils.size() - veilsBefore)
+        java.util.List<Doc.DVeil> l = e.s.doc.curtains;
+        Doc.DVeil v = l.isEmpty() ? null : l.get(l.size() - 1);
+        log("curtain tool: tool " + e.tool + ", tab " + e.insp.tab + ", curtains +" + (l.size() - veilsBefore)
             + ", at " + (v == null ? "-" : Math.round(v.x) + "," + Math.round(v.y)) + ", 8 beats "
-            + (v != null && v.end - v.start == 8f) + " (expect 9, 3, +1, ~200,1000, true)");
+            + (v != null && v.end - v.start == 8f) + " (expect 10, 3, +1, ~200,1000, true)");
     }
 
     /** 假键 and 半径等比 (game 7.167 / 7.168, Kelvin 2026-11-02): kept through the v5 save; a fake is not counted. */
@@ -1001,11 +998,11 @@ final class AutoTest {
     /** The press on the hexagon selected it and the drag moved it; undo puts it back. */
     private void veilDragged(EditorScreen e) {
         Doc.DVeil v = e.s.doc.veilByUid(polyUid);
-        log("veil drag: selected " + (e.s.veilSel == polyUid) + ", centre " + Doc.num(v.x) + ", " + Doc.num(v.y)
+        log("curtain drag: selected " + (e.s.veilSel == polyUid) + ", centre " + Doc.num(v.x) + ", " + Doc.num(v.y)
             + " (expect true, 820, 730)");
         e.undo();
         v = e.s.doc.veilByUid(polyUid);
-        log("veil drag undone: centre " + (v != null ? Doc.num(v.x) + ", " + Doc.num(v.y) : "-")
+        log("curtain drag undone: centre " + (v != null ? Doc.num(v.x) + ", " + Doc.num(v.y) : "-")
             + " (expect 640, 640)");
     }
 

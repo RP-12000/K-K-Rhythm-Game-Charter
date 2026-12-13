@@ -64,8 +64,10 @@ final class NoteArea {
     private int gLaneApplied;
     private boolean gMarked;
     private final ArrayList<Doc.DNote> gSel = new ArrayList<>();
-    /** {column index (−1 = none), frac, seaX} of each moved note at the start of the move. */
+    /** {spot ({@link EditorScreen#spotOf}, −1 = none), seaX} of each moved note at the start of the move. */
     private final HashMap<Integer, float[]> gStart = new HashMap<>();
+    /** The pulled key's beat at the start of the move. */
+    private float gLeadBeat;
     private float pBeat, pFrac, pSeaX;
     private int pLane, pBound;
     private Line pLine;
@@ -109,9 +111,7 @@ final class NoteArea {
     }
 
     private float seaAt(Part p, float px) {
-        float v = (px - p.x - 4f) / seaK(p) - SEA_HALF;
-        v = ed.snapOn() ? Math.round((v - CELL * 0.5f) / CELL) * CELL + CELL * 0.5f : Math.round(v / 10f) * 10f;
-        return MathUtils.clamp(v, -SEA_HALF, SEA_HALF);
+        return ed.snapSeaX((px - p.x - 4f) / seaK(p) - SEA_HALF, -SEA_HALF, SEA_HALF);
     }
 
     /** @return the spot (column × SPOTS + steps) under x for a key of {@code type}, −1 outside the columns. */
@@ -119,9 +119,7 @@ final class NoteArea {
         if (p.cols.length == 0) return -1;
         float c = (px - p.x) / p.colW - 0.5f;
         int last = (p.cols.length - 1) * EditorScreen.SPOTS;
-        int q = MathUtils.clamp(Math.round(c * EditorScreen.SPOTS), 0, last);
-        int st = Doc.betweenable(type) ? ed.laneStep() : EditorScreen.SPOTS; // the 轨道 grid; whole lanes for the rest
-        return EditorScreen.onGrid(q, st, Math.max(0, indexOf(p.cols, 1)) * EditorScreen.SPOTS, last);
+        return ed.snapSpot(p.cols, MathUtils.clamp(Math.round(c * EditorScreen.SPOTS), 0, last), type);
     }
 
     private Part partAt(float px) {
@@ -165,7 +163,6 @@ final class NoteArea {
         grid(x, w, top, bot);
         for (Part p : parts) columnsOf(p, top, bot);
         layoutItems(top, bot);
-        tethers();
         for (Item it : items) drawItem(it);
         Item hot = grab == G_NONE && im.hover(x + RULER, top, w - RULER, bot - top) ? hit(im.mx, im.my) : null;
         if (hot != null) outline(hot, Gfx.INK2, 1f);
@@ -334,23 +331,6 @@ final class NoteArea {
         }
         it.h = 7f;
         return it;
-    }
-
-    /** The notes of one 连线 joined in time order (from a 水流's tail), inside each part. */
-    private void tethers() {
-        ArrayList<Item> chain = new ArrayList<>();
-        for (Item it : items) if (it.n.tether > 0) chain.add(it);
-        chain.sort((a, b) -> Float.compare(a.n.judgement, b.n.judgement));
-        HashMap<String, Item> last = new HashMap<>();
-        for (Item it : chain) {
-            String key = it.p.code + ":" + it.n.tether;
-            Item prev = last.get(key);
-            if (prev != null) {
-                float py = prev.n.sustained() ? prev.tail : prev.y;
-                ed.g.line(prev.x + prev.w * 0.5f, py, it.x + it.w * 0.5f, it.y, 2f, Chan.TETHER, 0.85f);
-            }
-            last.put(key, it);
-        }
     }
 
     private void drawItem(Item it) {
@@ -619,32 +599,27 @@ final class NoteArea {
         gSel.addAll(ed.s.selected());
         gStart.clear();
         int[] cols = columns(ed.s.doc);
-        for (Doc.DNote n : gSel) {
-            gStart.put(n.uid, new float[]{n.inLane() ? indexOf(cols, n.lane) : -1, n.frac, n.seaX});
-        }
+        for (Doc.DNote n : gSel) gStart.put(n.uid, new float[]{EditorScreen.spotOf(cols, n), n.seaX});
+        gLeadBeat = gNote.judgement;
         gPart.cols = cols;
     }
 
     private void moveTo() {
         Im im = ed.im;
-        float db = ed.snapDelta(ed.vBeat(im.my) - ed.vBeat(gPy));
+        // the pulled key lands as a placed one would (EditorScreen.snapSpot / snapSeaX), the rest move with it
+        float db = ed.snap(gLeadBeat + ed.vBeat(im.my) - ed.vBeat(gPy)) - gLeadBeat;
         int dl = 0;
         float dx = 0f;
-        int spots = EditorScreen.SPOTS;
+        float[] lead = gStart.get(gNote.uid);
         if (gPart.code > 0) {
-            dx = (im.mx - gPx) / seaK(gPart);
-            dx = ed.snapOn() ? Math.round(dx / CELL) * CELL : Math.round(dx / 10f) * 10f;
+            float raw = (im.mx - gPx) / seaK(gPart), sx = CELL * ed.laneStep() / EditorScreen.SPOTS;
+            dx = gNote.bound == gPart.code && lead != null ? ed.seaMove(lead[1], raw, -SEA_HALF, SEA_HALF)
+                : Math.round(raw / sx) * sx;
         } else if (gPart.cols.length > 0) {
-            dl = Math.round((im.mx - gPx) / gPart.colW * spots);
-            if (ed.snapOn()) dl = Math.round(dl / (float) spots) * spots;
-            int last = (gPart.cols.length - 1) * spots;
-            for (Doc.DNote n : gSel) {                          // every moved key stays among the columns
-                float[] st = gStart.get(n.uid);
-                if (st == null || st[0] < 0) continue;
-                float p = (st[0] + (ed.snapOn() ? 0f : st[1])) * spots;
-                dl = Math.max(dl, (int) Math.ceil(-p - 1e-3f));
-                dl = Math.min(dl, (int) Math.floor(last - p + 1e-3f));
-            }
+            ArrayList<Integer> starts = new ArrayList<>();
+            for (float[] st : gStart.values()) starts.add((int) st[0]);
+            dl = ed.moveSpots(gPart.cols, gNote.type, lead != null ? (int) lead[0] : -1,
+                Math.round((im.mx - gPx) / gPart.colW * EditorScreen.SPOTS), starts);
         }
         if (db == gApplied && dl == gLaneApplied && dx == gXApplied) return;
         mark();
@@ -654,30 +629,13 @@ final class NoteArea {
             n.shift(db - gApplied);
             float[] st = gStart.get(n.uid);
             if (st == null) continue;
-            if (st[0] >= 0 && gPart.code < 0) along(n, (int) st[0], st[1], dl);
-            if (n.bound != 0 && n.bound == gPart.code) n.seaX = MathUtils.clamp(st[2] + dx, -SEA_HALF, SEA_HALF);
+            if (st[0] >= 0 && gPart.code < 0) EditorScreen.putAt(gPart.cols, n, (int) st[0] + dl);
+            if (n.bound != 0 && n.bound == gPart.code) n.seaX = MathUtils.clamp(st[1] + dx, -SEA_HALF, SEA_HALF);
         }
         gApplied = db;
         gLaneApplied = dl;
         gXApplied = dx;
         ed.s.changed(true);
-    }
-
-    /** Puts a moved key {@code dl} steps ({@link EditorScreen#SPOTS} a column) from column {@code o}, {@code f0} on. */
-    private void along(Doc.DNote n, int o, float f0, int dl) {
-        int[] cols = gPart.cols;
-        int last = cols.length - 1, spots = EditorScreen.SPOTS;
-        if (dl == 0) {
-            n.lane = cols[o];
-            n.frac = f0;
-            return;
-        }
-        boolean whole = ed.snapOn() || !Doc.betweenable(n.type);
-        float p = whole ? o + Math.round(dl / (float) spots) : o + f0 + dl / (float) spots;
-        p = MathUtils.clamp(p, 0f, last);
-        int i = Math.min(last, (int) Math.floor(p + 1e-4f));
-        n.lane = cols[i];
-        n.frac = whole || i >= last ? 0f : Math.max(0f, Math.round((p - i) * 1e4f) / 1e4f);
     }
 
     private void release() {
