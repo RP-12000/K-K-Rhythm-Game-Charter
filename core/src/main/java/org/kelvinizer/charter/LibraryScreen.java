@@ -138,8 +138,14 @@ final class LibraryScreen implements CharterApp.View {
         g.line(0f, 56f, Gfx.W, 56f, 1f, Gfx.LINE);
         float x = 16f;
         for (char c : "K&K CHARTER".toCharArray()) x += g.text(String.valueOf(c), x, 28f, 16, Gfx.INK1) + 4f;
-        float qx = Gfx.W - 542f, ix = Gfx.W - 228f;
-        g.text(g.fit("曲库 · " + lib.label(), 12, TAB ? qx - x - 40f : 1100f), x + 14f, 28f, 12, Gfx.INK3);
+        x += g.text(CharterApp.VERSION, x + 4f, 28f, 12, Gfx.INK3) + 4f;   // Kelvin 2026-12-17: 显示版本号
+        float qx = Gfx.W - 542f, ix = Gfx.W - 228f, pw = TAB ? 150f : 190f, px = qx - 12f - pw;
+        g.text(g.fit("曲库 · " + lib.label(), 12, Math.min(TAB ? qx - x - 40f : 1100f, px - x - 40f)), x + 14f, 28f, 12,
+            Gfx.INK3);
+        if (im.button("pack", px, TAB ? 9f : 11f, pw, TAB ? 38f : 34f, TAB ? "导入谱面 zip" : "导入谱面（zip / 文件夹）",
+            Im.NORMAL, 14)) {
+            importPack();
+        }
         String q = im.field("search", qx, TAB ? 11f : 13f, 300f, TAB ? 34f : 30f, query, "", false);
         if (q != null) query = q;
         if (query.isEmpty() && !im.textFocus()) g.text("搜索", qx + 12f, 28f, 13, Gfx.INK3);
@@ -440,6 +446,44 @@ final class LibraryScreen implements CharterApp.View {
     private void square(Library.Song s, Texture t, float x, float y, float side) {
         float[] uv = s.roundUv(t.getWidth(), t.getHeight());
         JacketCrop.round(g, t, x, y, side, uv[0], uv[1], uv[2], uv[3], 0f, 1f);
+    }
+
+    /**
+     * 导入谱面 (Kelvin 2026-12-13): a zip or song folder from elsewhere is copied into the Charts folder on a worker
+     * thread, then the list is read again and the first imported song is selected.
+     */
+    void importPack() {
+        app.platform.pickChartPack(f -> {
+            im.toast("正在导入 " + f.getName() + " …");
+            Thread t = new Thread(() -> {
+                ChartPackImporter.Result r = null;
+                String error = null;
+                try {
+                    r = lib.importPack(f);
+                } catch (Exception e) {
+                    error = e.getMessage();
+                }
+                final ChartPackImporter.Result done = r;
+                final String err = error;
+                Gdx.app.postRunnable(() -> packImported(done, err));
+            }, "charter-import");
+            t.setDaemon(true);
+            t.start();
+        });
+    }
+
+    private void packImported(ChartPackImporter.Result r, String error) {
+        if (r == null) {
+            im.toast("导入失败：" + error);
+            return;
+        }
+        lib.scan();
+        query = "";
+        Library.Song first = r.songs.isEmpty() ? null : lib.song(r.songs.get(0));
+        if (first != null) choose(first);
+        String text = "导入了 " + r.songs.size() + " 首：" + ChartPackImporter.join(r.songs);
+        if (!r.noMusic.isEmpty()) text += "（" + ChartPackImporter.join(r.noMusic) + " 没有音乐）";
+        im.toast(text);
     }
 
     private void importAudio() {

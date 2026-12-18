@@ -16,6 +16,8 @@ import org.kelvinizer.ui.Draw;
  * tablet) that is fitted into the (resizable) window.
  */
 public final class CharterApp extends ApplicationAdapter {
+    /** The Charter's version, shown in the window title, the library and the editor (Kelvin 2026-12-17). */
+    public static final String VERSION = "3.2";
     /** One screen of the editor. */
     interface View {
         /** Draws the screen and handles its input (inside the batch's begin / end). */
@@ -67,6 +69,20 @@ public final class CharterApp extends ApplicationAdapter {
         view = new LibraryScreen(this, null);
     }
 
+    /**
+     * A tablet's canvas (Kelvin 2026-12-17): the editor's 写谱 layout on 1920 × 1200, the other screens on 1344 × 840.
+     * The desktop keeps 1920 × 1080.
+     */
+    void canvas(boolean editor) {
+        if (!Gfx.TABLET || (Gfx.W == 1920f) == editor) return;
+        Gfx.W = editor ? 1920f : 1344f;
+        Gfx.H = editor ? 1200f : 840f;
+        vp.setWorldSize(Gfx.W, Gfx.H);
+        vp.update(Gdx.graphics.getWidth(), Gdx.graphics.getHeight(), true);
+        g.pixelsPerUnit(vp.getScreenWidth() / Gfx.W);
+        if (editor) EditorScreen.fullView(EditorScreen.full);
+    }
+
     void show(View v) {
         next = v;
     }
@@ -111,6 +127,7 @@ public final class CharterApp extends ApplicationAdapter {
             view.dispose();
             view = next;
             next = null;
+            canvas(view instanceof EditorScreen);
         }
     }
 

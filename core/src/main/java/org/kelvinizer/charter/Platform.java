@@ -2,8 +2,10 @@ package org.kelvinizer.charter;
 
 import com.badlogic.gdx.audio.Music;
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.files.FileHandle;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.function.Consumer;
 
 /**
@@ -20,6 +22,14 @@ public interface Platform {
      */
     void pickFile(String title, String[] exts, Consumer<File> done);
 
+    /**
+     * Shows a chooser for outside charts (Kelvin 2026-12-13): a zip, or where the platform can, a song folder.
+     * {@code done} runs on the GL thread. By default the file chooser for zips.
+     */
+    default void pickChartPack(Consumer<File> done) {
+        pickFile("导入谱面（zip）", new String[]{"zip"}, done);
+    }
+
     /** Opens {@code dir} in the system file manager. */
     void openFolder(File dir);
 
@@ -28,6 +38,25 @@ public interface Platform {
 
     /** Runs once on the GL thread before the library is opened (Android copies the bundled charts there). */
     default void prepare() {
+    }
+
+    /**
+     * 分享（Kelvin 2026-12-17：「分享至QQ/微信，移动端电脑端都做」）: hands the song's {@code zip} on. By default its
+     * folder is opened. Called on the GL thread.
+     *
+     * @return a line to show, or null
+     */
+    default String share(File zip) {
+        openFolder(zip.getParentFile());
+        return "已打包到 " + zip.getPath();
+    }
+
+    /**
+     * Decodes a compressed song once into a plain (WAV) copy that seeks at once, or returns null when the platform
+     * seeks its own streams fast enough. Called off the GL thread; it may take a second or two.
+     */
+    default File decodedAudio(FileHandle f) throws IOException {
+        return null;
     }
 
     /** Shows a native multiline editor when the platform has one. */

@@ -2,6 +2,11 @@ package org.kelvinizer.lwjgl3;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.audio.Music;
+import com.badlogic.gdx.backends.lwjgl3.audio.Mp3;
+import com.badlogic.gdx.backends.lwjgl3.audio.Ogg;
+import com.badlogic.gdx.backends.lwjgl3.audio.OpenALLwjgl3Audio;
+import com.badlogic.gdx.backends.lwjgl3.audio.OpenALMusic;
+import com.badlogic.gdx.files.FileHandle;
 import org.kelvinizer.charter.Platform;
 import org.lwjgl.openal.AL10;
 
@@ -11,12 +16,24 @@ import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
 import javax.swing.filechooser.FileNameExtensionFilter;
 import java.awt.Desktop;
+import java.awt.Toolkit;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.Transferable;
+import java.awt.datatransfer.UnsupportedFlavorException;
 import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Locale;
 import java.lang.reflect.Field;
+import java.util.Collections;
 import java.util.function.Consumer;
 
 /**
- * 桌面版的平台功能：Swing 选文件、打开文件夹、用 OpenAL 改播放速度。
+ * 桌面版的平台功能：Swing 选文件（导入谱面可以选 zip 或文件夹）、打开文件夹、分享（zip 放进剪贴板）、用 OpenAL 改播放速度。
  * Desktop implementation of the editor's platform services: Swing file choosers (on the AWT
  * thread, results posted back to the GL thread), opening folders and playback speed through the
  * OpenAL source pitch.
@@ -52,6 +69,32 @@ final class DesktopPlatform implements Platform {
         });
     }
 
+    /** 导入谱面: a zip or a song folder (a folder of song folders works too). */
+    @Override
+    public void pickChartPack(Consumer<File> done) {
+        SwingUtilities.invokeLater(() -> {
+            try {
+                UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
+            } catch (Exception ignored) {
+            }
+            JFrame owner = new JFrame();
+            owner.setUndecorated(true);
+            owner.setAlwaysOnTop(true);
+            owner.setLocationRelativeTo(null);
+            owner.setVisible(true);
+            JFileChooser c = new JFileChooser(lastDir);
+            c.setDialogTitle("导入谱面：选 zip 或歌曲文件夹");
+            c.setFileSelectionMode(JFileChooser.FILES_AND_DIRECTORIES);
+            c.setFileFilter(new FileNameExtensionFilter("zip / 歌曲文件夹", "zip"));
+            int r = c.showOpenDialog(owner);
+            owner.dispose();
+            if (r != JFileChooser.APPROVE_OPTION || c.getSelectedFile() == null) return;
+            File f = c.getSelectedFile();
+            lastDir = f.getParentFile();
+            Gdx.app.postRunnable(() -> done.accept(f));
+        });
+    }
+
     @Override
     public void openFolder(File dir) {
         new Thread(() -> {
@@ -67,6 +110,103 @@ final class DesktopPlatform implements Platform {
                 }
             }
         }, "charter-open").start();
+    }
+
+    /**
+     * 分享: puts the zip on the clipboard as a file, so Ctrl+V in a QQ / 微信 chat sends it, and opens its folder
+     * (drag it into a chat from there too).
+     */
+    @Override
+    public String share(File zip) {
+        SwingUtilities.invokeLater(() -> {
+            try {
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new FileCopy(zip), null);
+            } catch (Exception e) {
+                Gdx.app.error("Charter", "clipboard: " + e.getMessage());
+            }
+        });
+        openFolder(zip.getParentFile());
+        return "已打包 " + zip.getName() + " 并复制：到 QQ / 微信聊天里按 Ctrl+V 发送（也可以从打开的文件夹拖过去）";
+    }
+
+    /** One file on the clipboard, as the file manager copies it. */
+    private static final class FileCopy implements Transferable {
+        private final File file;
+
+        FileCopy(File file) {
+            this.file = file;
+        }
+
+        @Override
+        public DataFlavor[] getTransferDataFlavors() {
+            return new DataFlavor[]{DataFlavor.javaFileListFlavor};
+        }
+
+        @Override
+        public boolean isDataFlavorSupported(DataFlavor f) {
+            return DataFlavor.javaFileListFlavor.equals(f);
+        }
+
+        @Override
+        public Object getTransferData(DataFlavor f) throws UnsupportedFlavorException {
+            if (!isDataFlavorSupported(f)) throw new UnsupportedFlavorException(f);
+            return Collections.singletonList(file);
+        }
+    }
+
+    /** Decoded copies of the songs, kept between runs: this many of them, the ones used last. */
+    private static final int DECODED_KEEP = 8;
+
+    /**
+     * Decodes an MP3 or OGG once into a WAV in the temp folder ({@code kk-charter-audio/}, named after the file's
+     * path, size and time, so a changed song is decoded again). libGDX's desktop streams of those find a place by
+     * decoding from the start, a second or more deep into a song on every play and seek; a WAV only skips bytes.
+     */
+    @Override
+    public File decodedAudio(FileHandle f) throws IOException {
+        String ext = f.extension().toLowerCase(Locale.ROOT);
+        if (!(Gdx.audio instanceof OpenALLwjgl3Audio) || !(ext.equals("mp3") || ext.equals("ogg"))) return null;
+        File dir = new File(System.getProperty("java.io.tmpdir"), "kk-charter-audio");
+        if (!dir.isDirectory() && !dir.mkdirs()) return null;
+        String key = f.file().getAbsolutePath() + "|" + f.length() + "|" + f.lastModified();
+        File out = new File(dir, Integer.toHexString(key.hashCode()) + "-" + f.length() + ".wav");
+        if (out.isFile()) {
+            if (!out.setLastModified(System.currentTimeMillis())) Gdx.app.log("Charter", "cache time not kept");
+            return out;
+        }
+        OpenALLwjgl3Audio audio = (OpenALLwjgl3Audio) Gdx.audio;
+        OpenALMusic m = ext.equals("mp3") ? new Mp3.Music(audio, f) : new Ogg.Music(audio, f);
+        File part = new File(dir, out.getName() + ".part");
+        try (RandomAccessFile w = new RandomAccessFile(part, "rw")) {
+            w.setLength(0);
+            w.write(new byte[44]);                                   // the header, once the length is known
+            byte[] buf = new byte[1 << 16];
+            long n = 0;
+            for (int r; (r = m.read(buf)) > 0; n += r) w.write(buf, 0, r);
+            w.seek(0);
+            w.write(wavHeader(m.getChannels(), m.getRate(), n));
+        } finally {
+            m.reset();
+        }
+        if (!part.renameTo(out)) throw new IOException("cannot name " + out);
+        File[] all = dir.listFiles((d, name) -> name.endsWith(".wav"));
+        if (all != null && all.length > DECODED_KEEP) {
+            Arrays.sort(all, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
+            for (int i = DECODED_KEEP; i < all.length; i++) {
+                if (!all[i].delete()) Gdx.app.log("Charter", "old decoded copy kept: " + all[i]);
+            }
+        }
+        return out;
+    }
+
+    /** @return a 44-byte header of 16-bit PCM WAV data {@code bytes} long */
+    private static byte[] wavHeader(int channels, int rate, long bytes) {
+        ByteBuffer b = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes(StandardCharsets.US_ASCII)).putInt((int) (36 + bytes));
+        b.put("WAVEfmt ".getBytes(StandardCharsets.US_ASCII)).putInt(16).putShort((short) 1);
+        b.putShort((short) channels).putInt(rate).putInt(rate * channels * 2).putShort((short) (channels * 2));
+        b.putShort((short) 16).put("data".getBytes(StandardCharsets.US_ASCII)).putInt((int) bytes);
+        return b.array();
     }
 
     @Override

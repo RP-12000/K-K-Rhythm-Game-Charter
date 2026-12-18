@@ -267,13 +267,16 @@ final class NoteArea {
         }
     }
 
-    /** Places every note of the shown lines that is in view. */
+    /**
+     * Places every note of the shown lines that is in view: the 浪花 / 潮汐 bars first, so every key is drawn over them
+     * and picked before them (Kelvin 2026-12-13: some keys were under the bars, by their order in the chart).
+     */
     private void layoutItems(float top, float bot) {
         items.clear();
         Doc d = ed.s.doc;
         float bLo = ed.vBeat(bot + 12f), bHi = ed.vBeat(top - 12f);
-        for (Doc.DNote n : d.notes) {
-            if (n.end() < bLo || n.judgement > bHi) continue;
+        for (int pass = 0; pass < 2; pass++) for (Doc.DNote n : d.notes) {
+            if (n.end() < bLo || n.judgement > bHi || Chan.tide(n) != (pass == 0)) continue;
             for (Part p : parts) {
                 Item it = place(n, p);
                 if (it == null) continue;
@@ -466,6 +469,7 @@ final class NoteArea {
         Session s = ed.s;
         boolean in = im.hover(x, top, w, h), onRuler = in && im.mx < x + RULER;
         if (in && im.wheel != 0f) ed.wheelV();
+        if (in && im.pinch != 1f) ed.pinchV();
         if (hot != null) im.cursor(Cursor.SystemCursor.Hand);
         else if (onRuler) im.cursor(Cursor.SystemCursor.VerticalResize);
         if (im.pressed && !im.rightPressed && in && grab == G_NONE && im.active == null && !im.popupOpen()) {
@@ -599,7 +603,7 @@ final class NoteArea {
         gSel.addAll(ed.s.selected());
         gStart.clear();
         int[] cols = columns(ed.s.doc);
-        for (Doc.DNote n : gSel) gStart.put(n.uid, new float[]{EditorScreen.spotOf(cols, n), n.seaX});
+        for (Doc.DNote n : gSel) gStart.put(n.uid, new float[]{EditorScreen.spotOf(cols, n), n.seaX, n.spanX});
         gLeadBeat = gNote.judgement;
         gPart.cols = cols;
     }
@@ -631,6 +635,10 @@ final class NoteArea {
             if (st == null) continue;
             if (st[0] >= 0 && gPart.code < 0) EditorScreen.putAt(gPart.cols, n, (int) st[0] + dl);
             if (n.bound != 0 && n.bound == gPart.code) n.seaX = MathUtils.clamp(st[1] + dx, -SEA_HALF, SEA_HALF);
+            if (n.spanned() && gPart.code < 0) {                // a 浪花 of its own length: its middle moves
+                float m = EditorScreen.SPAN_X_MAX;
+                n.spanX = MathUtils.clamp(st[2] + dl * CELL / EditorScreen.SPOTS, -m, m);
+            }
         }
         gApplied = db;
         gLaneApplied = dl;

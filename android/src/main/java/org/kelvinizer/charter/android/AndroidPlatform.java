@@ -209,6 +209,25 @@ final class AndroidPlatform implements Platform {
             .show());
     }
 
+    /** 分享: the system share sheet with the zip (QQ, 微信 and the rest), through {@link ShareProvider}. */
+    @Override
+    public String share(File zip) {
+        app.runOnUiThread(() -> {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("application/zip");
+            Uri uri = ShareProvider.uriFor(zip);
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.setClipData(android.content.ClipData.newRawUri(zip.getName(), uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                app.startActivity(Intent.createChooser(send, "分享「" + zip.getName() + "」"));
+            } catch (RuntimeException e) {
+                toast("这台设备没有能分享文件的应用");
+            }
+        });
+        return null;
+    }
+
     /** Speed and pitch together, like the desktop's OpenAL pitch. Called only while the music plays. */
     @Override
     public void setMusicSpeed(Music music, float speed) {

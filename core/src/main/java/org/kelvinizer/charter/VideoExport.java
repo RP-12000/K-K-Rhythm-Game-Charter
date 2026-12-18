@@ -22,6 +22,7 @@ import org.kelvinizer.elements.Note;
 import org.kelvinizer.elements.NoteType;
 import org.kelvinizer.gameplay.CharterPreview;
 import org.kelvinizer.gameplay.Field;
+import org.kelvinizer.gameplay.VeilRenderer;
 import org.kelvinizer.library.Difficulty;
 
 import java.io.BufferedInputStream;
@@ -259,6 +260,7 @@ final class VideoExport {
         float v = (float) i / FPS;
         pv.seek(v < PREROLL_SEC ? leadMs : leadMs + (v - PREROLL_SEC) * 1000.0, 1f / FPS, true);
         fbo.begin();
+        VeilRenderer.drawInto(fbo);                                 // the curtains' passes come back here
         Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
         float lit = 1f - dim;
         Gdx.gl.glClearColor(bg.r * lit, bg.g * lit, bg.b * lit, 1f);
@@ -286,6 +288,7 @@ final class VideoExport {
         into.clear();
         Gdx.gl.glPixelStorei(GL20.GL_PACK_ALIGNMENT, 1);
         Gdx.gl.glReadPixels(0, 0, width, HEIGHT, GL20.GL_RGBA, GL20.GL_UNSIGNED_BYTE, into);
+        VeilRenderer.drawInto(null);
         fbo.end();
     }
 

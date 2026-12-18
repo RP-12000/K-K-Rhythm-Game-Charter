@@ -22,6 +22,17 @@
         <category android:name="android.intent.category.LAUNCHER"/>
       </intent-filter>
     </activity>
+    <!-- 分享: the editor's zips, read only, for the app a share goes to -->
+    <provider
+        android:name="org.kelvinizer.charter.android.ShareProvider"
+        android:authorities="org.kelvinizer.charter.share"
+        android:exported="false"
+        android:grantUriPermissions="true"/>
+    <!-- 同步到游戏: the songs changed here, for the game on the same device (it checks the game's signature) -->
+    <provider
+        android:name="org.kelvinizer.charter.android.SongsProvider"
+        android:authorities="org.kelvinizer.charter.songs"
+        android:exported="true"/>
   </application>
 
 </manifest>

@@ -68,6 +68,8 @@ public final class CharterPreview {
     private final GameEngine engine = new GameEngine();
     private final GameEvent ev = new GameEvent();
     /** Fake clock for the engine: the preview sets the song time directly. */
+    /** The keys' size, as the game's 按键缩放 (0.75 … 1.25; Kelvin 2026-12-14: in the preview and the video). */
+    private float noteSize = 1f;
     private long fakeNanos = 1_000_000_000L;
     private Chart chart;
     private double engineMs = Double.NaN;
@@ -81,6 +83,8 @@ public final class CharterPreview {
     private final float[] basePt = new float[2];
     /** Scratch point of a key on a turned TIDE ({@link NoteRenderer#seaPoint}). */
     private final float[] seaPt = new float[2];
+    /** Scratch of {@link #washUnder}: a turned TIDE's frame ({@link NoteRenderer#tideFrame}). */
+    private final float[] tideFr = new float[4];
     /** The game's screen the picture is made for: 1920 × 1200 (16 : 10) but for a video ({@link #setScreen}). */
     private int screenW = 1920, screenH = 1200;
     /**
@@ -123,6 +127,11 @@ public final class CharterPreview {
     public void setSyncHint(int mode) {
         syncHint = mode;
         notes.setSyncHint(mode);
+    }
+
+    /** Sets the keys' size ({@link #noteSize}): the game's 按键缩放, clamped to 0.75 … 1.25. */
+    public void setNoteSize(float size) {
+        noteSize = MathUtils.clamp(size, 0.75f, 1.25f);
     }
 
     /**
@@ -214,7 +223,7 @@ public final class CharterPreview {
         engine.setLeadInMs((float) Math.min(engine.leadInMs(), Math.floor(ms) - 1.0));
         engine.start();
         field.begin(chart);
-        notes.setStyle(1f, true);
+        notes.setStyle(noteSize, true);
         notes.begin(chart);
         trails.begin(chart);
         wash.clear();
@@ -350,17 +359,36 @@ public final class CharterPreview {
      * (as GameplayScreen.washHit, §8.69).
      */
     private void washHit(Line line) {
-        float x0 = Float.NaN, x1 = Float.NaN;
-        if (ev.note >= 0) {
-            Note n = engine.chart().note(ev.note);
-            float lb = engine.visualBeat();
-            if (n.spanned() && !NoteShapes.turned(n.angleAt(lb))) {
-                LaneLayout lay = engine.layout();
-                x0 = NoteRenderer.tideLeft(lay, n, lb);
-                x1 = NoteRenderer.tideRight(lay, n, lb);
-            }
+        boolean res = ev.judgement == Judgement.RESONANCE;
+        if (ev.note < 0) {
+            wash.hit(line, res, runTime, Float.NaN, Float.NaN);
+            return;
         }
-        wash.hit(line, ev.judgement == Judgement.RESONANCE, runTime, x0, x1);
+        // the event names its group's first TIDE: every TIDE of the group washes under itself (as GameplayScreen)
+        Note n = engine.chart().note(ev.note);
+        Note[] group = line != null ? engine.chart().universals(line) : null;
+        int from = n.groupStart(), to = from + n.groupSize();
+        if (group == null || from < 0 || to > group.length) {
+            washUnder(line, n, res);
+            return;
+        }
+        for (int i = from; i < to; i++) washUnder(line, group[i], res);
+    }
+
+    /** One TIDE's part of the tide wash: under its length, or the whole window. */
+    private void washUnder(Line line, Note n, boolean res) {
+        float x0 = Float.NaN, x1 = Float.NaN;
+        float lb = engine.visualBeat();
+        if (notes.tideFrame(engine, n, lb, tideFr)) { // a turned TIDE washes along itself (Kelvin 2026-12-17)
+            wash.slant(line, res, runTime, tideFr[0], tideFr[1], tideFr[2], tideFr[3]);
+            return;
+        }
+        if (n.spanned()) {
+            LaneLayout lay = engine.layout();
+            x0 = NoteRenderer.tideLeft(lay, n, lb);
+            x1 = NoteRenderer.tideRight(lay, n, lb);
+        }
+        wash.hit(line, res, runTime, x0, x1);
     }
 
     /** The hit ripple and EARLY / LATE chevron of a judged lane hit (a TIDE swells the tide wash instead). */
@@ -401,7 +429,7 @@ public final class CharterPreview {
     public void draw(SpriteBatch batch, float zoneK) {
         if (chart == null) return;
         field.clearApproach();
-        notes.setStyle(1f, true);
+        notes.setStyle(noteSize, true);
         notes.prepare(engine, field, true);
         trails.setQuality(HitFx.QUALITY_HIGH);
         wash.setStyle(false, HitFx.QUALITY_HIGH);

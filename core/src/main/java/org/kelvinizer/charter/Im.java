@@ -33,6 +33,9 @@ public final class Im extends InputAdapter {
     private boolean rawDown;
     private int rawPresses, rawReleases, rawButton;
     private float rawScroll;
+    /** A second finger (a touch screen's pinch): where it is, and the fingers' distance last frame (0 = none). */
+    private float p1x, p1y, pinchWas;
+    private boolean p1Down;
     private boolean lifted;
     private final StringBuilder rawTyped = new StringBuilder();
     private final IntArray rawKeys = new IntArray();
@@ -41,6 +44,12 @@ public final class Im extends InputAdapter {
     public float mx, my, pressX, pressY;
     public boolean down, pressed, released, rightPressed;
     public float wheel;
+    /**
+     * Two fingers down (Kelvin 2026-12-17 「两根手指在右侧"事件"或者"按键"那里可以缩放」): the first finger then
+     * presses nothing; {@link #pinch} is how much farther apart they are than last frame (1 = the same).
+     */
+    public boolean pinching;
+    public float pinch = 1f;
     public boolean ctrl, shift, alt;
     public final IntArray keys = new IntArray();
     private String typed = "";
@@ -110,9 +119,21 @@ public final class Im extends InputAdapter {
         rawY = Gfx.H - v.y;
     }
 
+    /** Follows the second finger; any further ones are ignored. */
+    private void second(int sx, int sy) {
+        vp.unproject(v.set(sx, sy));
+        p1x = v.x;
+        p1y = Gfx.H - v.y;
+    }
+
     @Override
     public boolean touchDown(int screenX, int screenY, int pointer, int button) {
-        if (pointer > 0) return true; // one finger at a time on a touch screen
+        if (pointer == 1) {
+            second(screenX, screenY);
+            p1Down = true;
+            pinchWas = 0f;
+        }
+        if (pointer > 0) return true; // the first finger presses; a second one only pinches
         move(screenX, screenY);
         if (button == Input.Buttons.LEFT) {
             rawDown = true;
@@ -125,6 +146,7 @@ public final class Im extends InputAdapter {
 
     @Override
     public boolean touchUp(int screenX, int screenY, int pointer, int button) {
+        if (pointer == 1) p1Down = false;
         if (pointer > 0) return true;
         move(screenX, screenY);
         if (button == Input.Buttons.LEFT) {
@@ -137,6 +159,7 @@ public final class Im extends InputAdapter {
 
     @Override
     public boolean touchDragged(int screenX, int screenY, int pointer) {
+        if (pointer == 1) second(screenX, screenY);
         if (pointer > 0) return true;
         move(screenX, screenY);
         return true;
@@ -182,6 +205,18 @@ public final class Im extends InputAdapter {
         }
         rawPresses = 0;
         rawReleases = 0;
+        pinching = p1Down && rawDown;
+        pinch = 1f;
+        if (pinching) {
+            float d = Vector2.dst(mx, my, p1x, p1y);
+            if (pinchWas > 0f && d > 0f) pinch = d / pinchWas;
+            pinchWas = d;
+            active = null;                                  // what the first finger pressed is let go untouched
+            pressed = false;
+            down = false;
+        } else {
+            pinchWas = 0f;
+        }
         wheel = rawScroll;
         rawScroll = 0f;
         typed = rawTyped.toString();

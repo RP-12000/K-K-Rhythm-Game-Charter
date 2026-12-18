@@ -7,6 +7,7 @@ import org.kelvinizer.elements.ChartMapper;
 import org.kelvinizer.elements.Line;
 import org.kelvinizer.elements.Note;
 import org.kelvinizer.elements.NoteType;
+import org.kelvinizer.elements.SongInfo;
 import org.kelvinizer.elements.Veil;
 import org.kelvinizer.library.ChartHeaderReader;
 import org.kelvinizer.library.Difficulty;
@@ -149,6 +150,23 @@ public final class Session {
         diskStamp = file.lastModified();
         afterHistory();
         dirty = moved > 0;
+    }
+
+    /**
+     * 回溯 / 导进当前难度（Kelvin 2026-12-17）：用另一个谱面文件（备份或外面的谱）换掉现在的谱面，撤销一步就回来，保存时才写进文件。
+     * Puts the chart of {@code src} (a backup, or a chart from elsewhere) in place of the doc as one undoable step;
+     * nothing is written until the next save. A file with no {@code song.json} beside it reads this song's.
+     */
+    public void replaceWith(FileHandle src) throws Exception {
+        SongInfo info = SongInfo.besides(src);
+        if (info == null) info = SongInfo.besides(file);
+        Doc d = Doc.fromChart(ChartMapper.read(src.read(), src.name(), info));
+        Doc.readRelFlags(d, src);
+        d.reflow();
+        d.iterations = doc.iterations;                          // a count of saves, not part of the copy
+        mark();
+        doc = d;
+        afterHistory();
     }
 
     // ================================================================== changes

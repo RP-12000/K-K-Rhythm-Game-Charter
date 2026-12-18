@@ -292,6 +292,7 @@ final class EventArea {
         Session s = ed.s;
         boolean in = im.hover(x, top, w, h);
         if (in && im.wheel != 0f) ed.wheelV();
+        if (in && im.pinch != 1f) ed.pinchV();
         if (in && hotEv != null) {
             im.cursor(hotMode == G_START || hotMode == G_END ? Cursor.SystemCursor.VerticalResize
                 : Cursor.SystemCursor.Hand);

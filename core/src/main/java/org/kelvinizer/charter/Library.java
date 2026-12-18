@@ -21,6 +21,7 @@ import org.kelvinizer.library.SongLibrary;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.StringWriter;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -50,6 +51,11 @@ public final class Library {
     public final FileHandle home;
     public final ArrayList<Song> songs = new ArrayList<>();
     private final HashSet<String> backedUp = new HashSet<>();
+    /** When each chart file was last copied to backups (this session). */
+    private final HashMap<String, Long> lastBackup = new HashMap<>();
+    /** 回溯: at most one copy of a chart per this many ms. */
+    static final long BACKUP_GAP_MS = 5 * 60 * 1000L;
+    private static final String VIEW_FILE = "last-view.properties";
 
     /** One song folder. */
     public static final class Song {
@@ -512,18 +518,86 @@ public final class Library {
     }
 
     /**
-     * Copies a file the first time it is about to be overwritten in this session.
-     * @return whether a copy was made (the file then counts one more 迭代, {@link Doc#iterations})
+     * Copies a file before it is overwritten: the first time in this session, then (for 回溯, Kelvin 2026-12-17) at
+     * most every {@link #BACKUP_GAP_MS}. Nothing in backups is ever deleted here.
+     * @return whether this was the session's first copy (the file then counts one more 迭代, {@link Doc#iterations})
      */
     public boolean backup(Song s, FileHandle f) {
-        if (f == null || !f.exists() || !backedUp.add(f.path())) return false;
+        if (f == null || !f.exists()) return false;
+        boolean first = !backedUp.contains(f.path());
+        Long last = lastBackup.get(f.path());
+        long now = System.currentTimeMillis();
+        if (!first && last != null && now - last < BACKUP_GAP_MS) return false;
         try {
             f.copyTo(home.child("backups").child(s.id).child(f.nameWithoutExtension() + "-" + stamp() + ".json"));
-            return true;
+            backedUp.add(f.path());
+            lastBackup.put(f.path(), now);
+            return first;
         } catch (Exception e) {
             Gdx.app.error("Charter", "backup failed: " + e.getMessage());
             return false;
         }
+    }
+
+    /** @return the backups of chart {@code name} (file name without extension) of song {@code s}, newest first */
+    public List<FileHandle> backups(Song s, String name) {
+        ArrayList<FileHandle> out = new ArrayList<>();
+        FileHandle dir = home.child("backups").child(s.id);
+        if (dir.isDirectory()) {
+            String re = java.util.regex.Pattern.quote(name) + "-\\d{8}-\\d{6}\\.json";
+            for (FileHandle f : dir.list()) if (f.name().matches(re)) out.add(f);
+        }
+        out.sort((a, b) -> b.name().compareTo(a.name()));                  // the stamp sorts by time
+        return out;
+    }
+
+    /** @return the crash-safety copy of unsaved work of one difficulty, or null */
+    public FileHandle autosaved(Song s, Difficulty d) {
+        FileHandle f = home.child("backups").child("autosave").child(s.id + "-" + d.label() + ".json");
+        return f.exists() ? f : null;
+    }
+
+    /**
+     * 上次退出时的位置（Kelvin 2026-12-17）：「上一次编辑完从哪里退出的，再打开同一张谱就回到哪里」.
+     * @return the values {@link #saveView} kept for this chart (playhead beat, then view sizes), or null
+     */
+    public float[] lastView(Song s, Difficulty d) {
+        String v = viewProps().getProperty(s.id + "/" + d.name());
+        if (v == null) return null;
+        try {
+            String[] p = v.split(",");
+            float[] r = new float[p.length];
+            for (int i = 0; i < p.length; i++) r[i] = Float.parseFloat(p[i]);
+            return r;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** Keeps where the editor was on this chart (see {@link #lastView}) in {@code last-view.properties}. */
+    public void saveView(Song s, Difficulty d, float... v) {
+        Properties p = viewProps();
+        StringBuilder b = new StringBuilder();
+        for (float x : v) b.append(b.length() > 0 ? "," : "").append(x);
+        p.setProperty(s.id + "/" + d.name(), b.toString());
+        try (java.io.Writer w = home.child(VIEW_FILE).writer(false, "UTF-8")) {
+            p.store(w, null);
+        } catch (Exception e) {
+            Gdx.app.error("Charter", "last view not kept: " + e.getMessage());
+        }
+    }
+
+    private Properties viewProps() {
+        Properties p = new Properties();
+        FileHandle f = home.child(VIEW_FILE);
+        if (f.exists()) {
+            try (java.io.Reader r = f.reader("UTF-8")) {
+                p.load(r);
+            } catch (Exception e) {
+                Gdx.app.error("Charter", "last view unreadable: " + e.getMessage());
+            }
+        }
+        return p;
     }
 
     /**
@@ -546,6 +620,27 @@ public final class Library {
             Gdx.app.error("Charter", f.path() + " kept as v4: " + r.problems);
             f.writeString(new String(v4, java.nio.charset.StandardCharsets.UTF_8), false, "UTF-8");
         }
+        edited(s);
+    }
+
+    /** On Android, the songs saved here are listed in this file for the game (its 单曲 plays them). */
+    public static final String EDITED = "edited.txt";
+
+    /**
+     * 同设备同步到游戏（Kelvin 2026-12-17）: on Android (where {@code kk.home} is set) notes that song {@code s} was
+     * changed here, so the game on the same device takes it (the charter's songs provider offers these and the songs
+     * that did not come with the APK).
+     */
+    private void edited(Song s) {
+        if (System.getProperty("kk.home") == null) return;              // the desktop edits the game's own folder
+        try {
+            FileHandle f = home.child(EDITED);
+            String all = f.exists() ? f.readString("UTF-8") : "";
+            for (String line : all.split("\n")) if (line.trim().equals(s.id)) return;
+            f.writeString(s.id + "\n", true, "UTF-8");
+        } catch (Exception e) {
+            Gdx.app.error("Charter", "edited.txt: " + e.getMessage());
+        }
     }
 
     /** Writes a crash-safety copy of unsaved work (backups/autosave). */
@@ -556,6 +651,51 @@ public final class Library {
         } catch (Exception e) {
             Gdx.app.error("Charter", "autosave failed: " + e.getMessage());
         }
+    }
+
+    /**
+     * Imports outside charts (Kelvin 2026-12-13): copies the song folders of a zip or a folder (music, chart json,
+     * jacket) into the Charts folder with {@link ChartPackImporter}. A name that is taken gets {@code " 2"},
+     * {@code " 3"}…, so nothing here is overwritten. Blocks: call it off the GL thread, then {@link #scan()}.
+     */
+    public ChartPackImporter.Result importPack(File src) throws IOException {
+        if (src.isDirectory()) return ChartPackImporter.importFolder(src, null, charts.file(), false, HIDDEN);
+        return ChartPackImporter.importZip(new FileInputStream(src), src.getName(), charts.file(), false, HIDDEN);
+    }
+
+    /**
+     * 分享 (Kelvin 2026-12-17): zips the whole song folder (charts, song.json, music, jacket) as {@code <id>/…}, the
+     * way 导入谱面 reads it, into {@code share/<id>.zip} here (written again each time). Blocks: call it off the GL
+     * thread.
+     */
+    public File packSong(Song s) throws IOException {
+        FileHandle out = home.child("share").child(s.id + ".zip");
+        out.parent().mkdirs();
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(out.write(false))) {
+            zipInto(z, s.dir, s.id + "/");
+        }
+        return out.file();
+    }
+
+    private static void zipInto(java.util.zip.ZipOutputStream z, FileHandle dir, String prefix) throws IOException {
+        for (FileHandle f : dir.list()) {
+            if (f.isDirectory()) {
+                zipInto(z, f, prefix + f.name() + "/");
+                continue;
+            }
+            z.putNextEntry(new java.util.zip.ZipEntry(prefix + f.name()));
+            try (java.io.InputStream in = f.read()) {
+                byte[] buf = new byte[1 << 16];
+                for (int n; (n = in.read(buf)) > 0; ) z.write(buf, 0, n);
+            }
+            z.closeEntry();
+        }
+    }
+
+    /** @return the listed song in folder {@code id}, or null */
+    public Song song(String id) {
+        for (Song s : songs) if (s.id.equals(id)) return s;
+        return null;
     }
 
     /** Copies an audio file into a new song folder named {@code id}. @return the new song */

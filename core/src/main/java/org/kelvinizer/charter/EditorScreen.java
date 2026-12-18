@@ -1,6 +1,8 @@
 package org.kelvinizer.charter;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
+import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Cursor;
 import com.badlogic.gdx.graphics.Texture;
@@ -25,7 +27,10 @@ import org.kelvinizer.ui.JacketBlur;
 import org.kelvinizer.ui.Theme;
 
 import java.io.File;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -35,13 +40,16 @@ import java.util.Locale;
  * The editor screen: the top bar (transport, snap, speed, save), the tool rail,
  * the live game preview where notes are placed and dragged, the timeline (waveform, tempo
  * markers, note rows, field events; 假键 only with 时间轴假键 on), the status bar and the {@link Inspector} on the
- * right. On a tablet
- * ({@link Gfx#TABLET}) the same parts sit on the 1344 × 840 canvas, with a row of buttons under the preview in place
+ * right. On a tablet ({@link Gfx#TABLET}, Kelvin 2026-12-17 「移动端的新功能都没有，还是旧版界面」) the same 写谱
+ * layout sits on a 1920 × 1200 canvas ({@link CharterApp#canvas}), with a row of buttons under the timeline in place
  * of the keyboard shortcuts. The preview sits over the song's blurred jacket, as in a game ({@link #pvJacket()}).
  */
 final class EditorScreen implements CharterApp.View {
     // ---- layout (top-left based on the 1920 × 1080 canvas, or the tablet's 1344 × 840)
-    private static final boolean TAB = Gfx.TABLET;
+    /** The old tablet layout (one big preview on 1344 × 840): off since 2026-12-17, the tablet shows 写谱 too. */
+    private static final boolean TAB = false;
+    /** A touch screen (the Android tablet): buttons for what the keyboard does, bigger hit areas. */
+    static final boolean FINGER = Gfx.TABLET;
     /**
      * The preview: the game's 16 : 10 reference frame (1920 × 1200, Kelvin 2026-10-19) at scale {@link #K},
      * from (92, 68) where the 16 : 9 preview started; the inspector takes the width the narrower frame frees.
@@ -103,7 +111,7 @@ final class EditorScreen implements CharterApp.View {
         // 写谱: the inspector takes the event area's place (Kelvin 2026-12-11 「不要弹窗了」)
         Inspector.place(TAB ? 826f : big ? 1402f : PX + PW + 10f + NOTE_W + 8f);
         TW = TR - TX;
-        SB_X = TAB ? TR - 66f : TR - 64f;
+        SB_X = TR - SB_W - 8f;
         STATS_X = (TAB ? SB_X : TR) - 8f - StatsPanel.W;
         if (full && !TAB) {                                 // 大预览: the preview takes everything right of the rail
             PY = 60f;
@@ -129,17 +137,19 @@ final class EditorScreen implements CharterApp.View {
     /** Timeline rows, set by {@link #layout}; 写谱 has 垂判 in the 场地 row and 缩放, 镜头 rows under it. */
     static float TL_TOP, R_AUDIO, R_UP, R_LOW, R_FIELD, R_SCALE, R_CAM, R_RULER;
 
-    static {
-        layout(false);
-    }
-    /** The tablet's touch bar under the preview (undo, copy, delete, …: what the keyboard does on the desktop). */
-    private static final float AB_Y = 64f + 465f + 8f, AB_H = 44f;
+    /** The tablet's touch bar under the timeline (undo, copy, delete, …: what the keyboard does on the desktop). */
+    private static final float AB_Y = TL_BOTTOM + 40f, AB_H = 68f;
     /** Hit distances grow this much for a finger. */
-    private static final float TOUCH = TAB ? 2.5f : 1f;
+    private static final float TOUCH = FINGER ? 2.5f : 1f;
     /** 统计: in the status bar, or at the end of the tablet's touch bar. */
-    private static final float SB_Y = TAB ? AB_Y : TL_BOTTOM + 4f, SB_W = 56f, SB_H = TAB ? AB_H : 20f;
+    private static final float SB_Y = FINGER ? AB_Y : TL_BOTTOM + 4f, SB_W = FINGER ? 88f : 56f,
+        SB_H = FINGER ? AB_H : 20f;
     /** 统计 and its panel, set by {@link #layout}. */
     private static float SB_X, STATS_X;
+
+    static {
+        layout(false);                         // after every constant it reads (SB_W was still 0 above it)
+    }
 
     /**
      * Tools (Kelvin 2026-11-01): select (N), the eight note kinds (keys 1–8) and 水帘 (0); lanes and lines live in
@@ -213,6 +223,13 @@ final class EditorScreen implements CharterApp.View {
     private static final int[] RATIO_W = {1600, 1800, 1920, 1920, 2160, 2400};
     private static final int[] RATIO_H = {1200, 1200, 1200, 1080, 1080, 1080};
     int ratio = 2;
+    /**
+     * The keys' size in the preview and the video, as the game's 按键缩放 (Kelvin 2026-12-14: 「预览可以调按键大小，然后渲染视频的时候
+     * 也可以选按键大小」): an index of {@link #KEY_SIZES}, 100 % at first.
+     */
+    static final String[] KEY_SIZES = {"75%", "80%", "85%", "90%", "95%", "100%", "105%", "110%", "115%", "120%",
+        "125%"};
+    int keySize = 5;
     /** Timeline view: first visible beat and visible span in beats. */
     double tlStart = -4.0, tlSpan = 16.0;
     /** Playhead beat this frame. */
@@ -304,6 +321,8 @@ final class EditorScreen implements CharterApp.View {
     private float dLeadBeat, dLeadX;
     /** The x the moved bound keys had when the move began, by uid. */
     private final HashMap<Integer, Float> dXs = new HashMap<>();
+    /** How far a dragged 浪花's middle may go from the lanes' axis (reference units). */
+    static final float SPAN_X_MAX = 1920f;
     private float dXApplied;
     /** A key being placed on a 浪花: the 浪花's uid (0 = in a lane), its x, and how far the 浪花 is from the line. */
     private int dBound;
@@ -379,7 +398,7 @@ final class EditorScreen implements CharterApp.View {
      * 轨道 snap ({@link #SNAP_LABELS}, the top bar's 轨道 dropdown; A switches 任意 and the last other one; Alt holds it
      * off): 1/1 = lane centres, as 吸附轨道 did (Kelvin 2026-12-10 「可以再加一个吸附轨道的按钮」, 2026-12-11 「和拍数一样的吸附选项」).
      */
-    int laneSnapIdx, laneSnapLast;
+    int laneSnapIdx = 2, laneSnapLast = 2;                      // 轨道 1/2 by default (Kelvin 2026-12-13)
     /** 调线模式 (L, Kelvin 2026-12-10): the preview's 上线 and 下线 can be dragged. */
     boolean lineMode;
     /** 判定线抖动的档位 (an index of {@link LineShake#NAMES}): J jolts at it, Shift + J steps it. */
@@ -416,6 +435,19 @@ final class EditorScreen implements CharterApp.View {
         lines = new LinePanel(this);
         notesArea = new NoteArea(this);
         shown.add(Chan.LINE_LOW);
+        // 「上一次编辑完从哪里退出的，再打开同一张谱就回到哪里」(Kelvin 2026-12-17)
+        float[] v = s.lib.lastView(s.song, s.diff);
+        if (v != null && v.length >= 3) {
+            seekBeat(v[0]);
+            vPpb = MathUtils.clamp(v[1], 20f, 480f);
+            tlSpan = MathUtils.clamp(v[2], 2f, 512f);
+            tlStart = v[0] - tlSpan * 0.25;
+        }
+    }
+
+    /** Keeps where this chart was left (playhead, note-area and timeline zoom) for the next time it opens. */
+    private void keepView() {
+        s.lib.saveView(s.song, s.diff, beat, vPpb, (float) tlSpan);
     }
 
     // ================================================================== helpers
@@ -499,6 +531,10 @@ final class EditorScreen implements CharterApp.View {
 
     @Override
     public void frame(float dt) {
+        if (hist != null) {                                         // the 回溯 page alone until it is closed
+            historyPage();
+            return;
+        }
         if (export != null) {
             exportStep();
             if (export != null) {                                   // its window alone until it is over
@@ -549,7 +585,7 @@ final class EditorScreen implements CharterApp.View {
         if (!big) parts();
         timeline();
         rail();
-        if (TAB) touchBar();
+        if (FINGER) touchBar();
         else statusBar();
         im.unblock();                                       // the 写谱 inspector takes the mouse again
         if (statsOpen) im.block(STATS_X, STATS_Y, StatsPanel.W, StatsPanel.H);
@@ -682,6 +718,7 @@ final class EditorScreen implements CharterApp.View {
     /** Writes the crash-safety copy now (the app goes to the background, where Android may close it). */
     void autosaveNow() {
         if (s.dirty) s.lib.autosave(s.song, s.diff, s.doc.toJson());
+        keepView();
     }
 
     /** Ctrl or Shift held, or the tablet's 多选 on: a click adds to the selection. */
@@ -1003,6 +1040,7 @@ final class EditorScreen implements CharterApp.View {
 
     @Override
     public void dispose() {
+        keepView();
         if (export != null) export.dispose();
         pb.dispose();
         if (jacketArt != null) jacketArt.dispose();
@@ -1555,7 +1593,8 @@ final class EditorScreen implements CharterApp.View {
         float bTagX = PX + PW - 12f - PV_GRID_W, bTagY = PY + 12f, bCol2 = bTagX + PV_BTN_W + PV_BTN_GAP;
         float bCol0 = bTagX - PV_BTN_W - PV_BTN_GAP;                 // the video's two buttons, left of the grid
         float bColA = TAB ? bCol0 : bCol0 - PV_BTN_W - PV_BTN_GAP;   // the judgement areas' button, left of those
-        boolean overUi = big && im.inside(bColA, bTagY, PX + PW - 12f - bColA, 54f)
+        float bColK = bColA - PV_BTN_W - PV_BTN_GAP;                 // the key size, left of those
+        boolean overUi = big && im.inside(bColK, bTagY, PX + PW - 12f - bColK, 54f)
             || overlays && im.inside(PX + 12f, PY + 12f, 260f, 54f);
         boolean inCanvas = im.hover(PX, PY, PW, PH) && !overUi;
         float rx = rxOf(im.mx), ry = ryOf(im.my);
@@ -1658,13 +1697,14 @@ final class EditorScreen implements CharterApp.View {
 
     /** The preview's view buttons: a grid over its top right (tablet), or one row under it (写谱). */
     private void viewButtons(float bTagX, float bTagY, float bCol2, float bCol0, float bColA) {
-        float[] bx = big ? new float[]{bTagX, bCol2, bTagX, bCol2, bColA, bCol0, bCol0, bColA} : new float[8];
-        float[] by = big ? new float[]{bTagY, bTagY, bTagY + 30f, bTagY + 30f, bTagY + 30f, bTagY, bTagY + 30f, bTagY}
-            : new float[8];
-        float bw = big ? PV_BTN_W : (PW - 28f) / 8f;
+        float bColK = bColA - PV_BTN_W - PV_BTN_GAP;
+        float[] bx = big ? new float[]{bTagX, bCol2, bTagX, bCol2, bColA, bCol0, bCol0, bColA, bColK} : new float[9];
+        float[] by = big ? new float[]{bTagY, bTagY, bTagY + 30f, bTagY + 30f, bTagY + 30f, bTagY, bTagY + 30f, bTagY,
+            bTagY} : new float[9];
+        float bw = big ? PV_BTN_W : (PW - 32f) / 9f;
         int bs = big ? 12 : 11;
         if (!big) {
-            for (int i = 0; i < 8; i++) {
+            for (int i = 0; i < 9; i++) {
                 bx[i] = PX + i * (bw + 4f);
                 by[i] = PY + PH + 8f;
             }
@@ -1687,11 +1727,14 @@ final class EditorScreen implements CharterApp.View {
             ranges ? Im.ON : Im.NORMAL, bs)) {
             ranges = !ranges;
         }
-        if (!TAB) {                                             // no ffmpeg on a tablet
+        if (!FINGER) {                                          // no ffmpeg on a tablet
             ratio = im.dropdown("pv-ratio", bx[5], by[5], bw, 24f, (big ? "视频比例 " : "比例 ") + RATIOS[ratio], RATIOS,
                 ratio);
             if (im.button("pv-export", bx[6], by[6], bw, 24f, big ? "导出预览视频" : "导出视频", Im.NORMAL, bs)) askExport();
         }
+        keySize = im.dropdown("pv-keysize", bx[8], by[8], bw, 24f, (big ? "按键大小 " : "按键 ") + KEY_SIZES[keySize],
+            KEY_SIZES, keySize);
+        pv.setNoteSize(0.75f + keySize * 0.05f);                   // the video uses the preview's
         if (overlays && im.button("pv-snap", bx[7], by[7], bw, 24f,
             !big ? "定轨对齐" : s.sel.isEmpty() ? "定轨对齐（全谱）" : "定轨对齐（选中的）", Im.NORMAL, bs)) {
             snapLanes();
@@ -1724,7 +1767,8 @@ final class EditorScreen implements CharterApp.View {
         } else {
             File out = VideoExport.target(s.song, s.diff, RATIOS[ratio]);
             String msg = "比例 " + RATIOS[ratio] + "（" + VideoExport.width(RATIO_W[ratio], RATIO_H[ratio]) + " × "
-                + VideoExport.HEIGHT + "，每秒 " + VideoExport.FPS + " 帧，换比例先在「视频比例」里选）：开场 3、2、1 倒数，"
+                + VideoExport.HEIGHT + "，每秒 " + VideoExport.FPS + " 帧，换比例先在「视频比例」里选），按键大小 " + KEY_SIZES[keySize]
+                + "（在预览的「按键」下拉里换）：开场 3、2、1 倒数，"
                 + "自动播放打完全谱到结尾横幅，带音乐和打击音。存到 " + out.getPath();
             im.open(new Im.Modal("导出预览视频", msg, new String[]{"导出", "取消"}, (b, t) -> {
                 if (b == 0) startExport(ff, out);
@@ -1826,6 +1870,14 @@ final class EditorScreen implements CharterApp.View {
         Doc.DNote one = s.single();
         // the 浪花 whose bound keys are marked: the one binding, else the one selected
         Doc.DNote host = bindUid != 0 ? bindTide() : one != null && Doc.carrier(one.type) ? one : null;
+        tipAvoid.clear();
+        if (one != null) {                                 // where the other notes are, for the tip to keep off
+            for (Doc.DNote m : s.doc.notes) {
+                if (m == one || !noteBox(m, beat, box)) continue;
+                tipAvoid.add(ux(box.x), uy(box.y + box.height), box.width * K, box.height * K);
+            }
+            tipAvoid.add(PX + 12f, PY + 12f, g.width("预览 · 第 000.00 拍 · 轨道 -0.5 宽 000", 12), 24f); // the tag
+        }
         for (Doc.DNote n : s.doc.notes) {
             boolean sel = s.sel.contains(n.uid);
             Note gn = s.note(n);
@@ -1863,18 +1915,69 @@ final class EditorScreen implements CharterApp.View {
                 String tip = n.nameZh() + at + " · 拍 "
                     + Im.fmt(n.judgement);
                 float tw = g.width(tip, 12) + 18f;
-                float tx = x + w + 14f > PX + PW - tw ? x - tw - 14f : x + w + 14f;
-                if (slanted()) tx = MathUtils.clamp(tx, PX + 4f, PX + PW - tw - 4f); // a long turned 浪花 fills the view
-                g.box(tx, y + h * 0.5f - 13f, tw, 26f, 4f, Gfx.BAR, Gfx.SEL_LINE);
-                g.text(tip, tx + 9f, y + h * 0.5f, 12, Gfx.INK1);
+                float fx = 0f, fy = 0f;
                 if (n.sustained()) {
                     handlePt(n);
-                    float fx = ux(obPt[0]), fy = uy(obPt[1]);
+                    fx = ux(obPt[0]);
+                    fy = uy(obPt[1]);
+                    tipAvoid.add(fx - 8f, fy - 10f, g.width("拖动改时长", 12) + 22f, 20f);
+                }
+                tipSpot(n.uid, x, y, w, h, tw);
+                g.box(tipX, tipY, tw, 26f, 4f, Gfx.BAR, Gfx.SEL_LINE);
+                g.text(tip, tipX + 9f, tipY + 13f, 12, Gfx.INK1);
+                if (n.sustained()) {
                     g.disc(fx, fy, 6f, Color.WHITE);
                     g.text("拖动改时长", fx + 12f, fy, 12, Gfx.INK1);
                 }
             }
         }
+    }
+
+    /** Screen boxes (x, top, w, h) of the notes on screen besides the selected one, for {@link #tipSpot}. */
+    private final com.badlogic.gdx.utils.FloatArray tipAvoid = new com.badlogic.gdx.utils.FloatArray();
+    private float tipX, tipY;
+    private int tipPick = -1, tipUid;
+
+    /**
+     * Places the selected note's tip (Kelvin 2026-12-17 「挡视线的标签，能不能自动规划一下」): of the spots around the
+     * note (right, left, above, below, the corners), the one inside the preview that covers the least of the other
+     * notes and the 拖动改时长 handle, the earlier spot on a tie; never over the note itself. It stays where it was
+     * until another spot is clearly better, so it does not jump about while notes pass.
+     */
+    private void tipSpot(int uid, float x, float y, float w, float h, float tw) {
+        if (uid != tipUid) tipPick = -1;
+        tipUid = uid;
+        int pick = -1;
+        final float th = 26f, gap = 12f, cy = y + h * 0.5f - th * 0.5f, mx = x + w * 0.5f - tw * 0.5f;
+        float[] spots = {
+            x + w + gap, cy, x - tw - gap, cy, mx, y - th - gap, mx, y + h + gap,
+            x + w + gap, y - th - gap * 0.5f, x + w + gap, y + h + gap * 0.5f,
+            x - tw - gap, y - th - gap * 0.5f, x - tw - gap, y + h + gap * 0.5f};
+        float best = Float.MAX_VALUE;
+        for (int i = 0; i < spots.length; i += 2) {
+            float sx = MathUtils.clamp(spots[i], PX + 4f, PX + PW - tw - 4f);
+            float sy = MathUtils.clamp(spots[i + 1], PY + 4f, PY + PH - th - 4f);
+            // its own note counts most; the spot it had wins unless another is clearly clearer
+            float cost = overlap(sx, sy, tw, th, x, y, w, h) * 4f + (i == tipPick ? -400f : i);
+            float[] a = tipAvoid.items;
+            for (int k = 0; k < tipAvoid.size; k += 4) {
+                cost += overlap(sx, sy, tw, th, a[k], a[k + 1], a[k + 2], a[k + 3]);
+            }
+            if (cost < best) {
+                best = cost;
+                pick = i;
+                tipX = sx;
+                tipY = sy;
+            }
+        }
+        tipPick = pick;
+    }
+
+    /** @return the area two boxes (x, top, w, h) share, each grown by 4 px */
+    private static float overlap(float ax, float ay, float aw, float ah, float bx, float by, float bw, float bh) {
+        float ox = Math.min(ax + aw, bx + bw) - Math.max(ax, bx) + 8f;
+        float oy = Math.min(ay + ah, by + bh) - Math.max(ay, by) + 8f;
+        return ox > 0f && oy > 0f ? ox * oy : 0f;
     }
 
     // ---- 水帘 page (the 漩涡 page of Kelvin 2026-10-23, curtains only since 2026-12-12)
@@ -2273,7 +2376,10 @@ final class EditorScreen implements CharterApp.View {
         dSel.clear();
         dSel.addAll(s.selected());
         dXs.clear();
-        for (Doc.DNote n : dSel) if (n.bound != 0) dXs.put(n.uid, n.seaX);
+        for (Doc.DNote n : dSel) {
+            if (n.bound != 0 && !dSel.contains(s.doc.byUid(n.bound))) dXs.put(n.uid, n.seaX);
+            else if (n.spanned()) dXs.put(n.uid, n.spanX);      // a 浪花 of its own length: its middle moves
+        }
         dLanes.clear();
         dCols = laneIds(pv.engine().layout());
         for (Doc.DNote n : dSel) dLanes.put(n.uid, spotOf(dCols, n));
@@ -2331,6 +2437,8 @@ final class EditorScreen implements CharterApp.View {
                     hi = sfMid + sfHalf;
                 }
                 n.seaX = MathUtils.clamp(ox + dx, lo, hi);
+            } else if (n.spanned() && ox != null) {
+                n.spanX = MathUtils.clamp(ox + dx, -SPAN_X_MAX, SPAN_X_MAX);
             }
         }
         dApplied = db;
@@ -2515,6 +2623,11 @@ final class EditorScreen implements CharterApp.View {
     void wheelV() {
         if (im.ctrl) vPpb = MathUtils.clamp(vPpb * (float) Math.pow(1.2, -im.wheel), 20f, 480f);
         else wheelTime();
+    }
+
+    /** Two fingers pinching over the note or event area: the areas' zoom, as Ctrl+wheel. */
+    void pinchV() {
+        vPpb = MathUtils.clamp(vPpb * im.pinch, 20f, 480f);
     }
 
     /** @return true while keys snap along the line: 轨道 not 任意 and Alt not held. */
@@ -2896,7 +3009,7 @@ final class EditorScreen implements CharterApp.View {
             g.text("缩放", 76f, R_SCALE + R_FIELD_H * 0.5f, 13, Chan.color(Chan.SCALE));
             g.text("镜头", 76f, R_CAM + R_FIELD_H * 0.5f, 13, Chan.color(Chan.CAM));
         }
-        if (TAB) zoomButtons();
+        if (FINGER) zoomButtons();
         g.rect(TX, R_UP, TW, R_UP_H, Gfx.ITEM, 0.45f);
         g.rect(TX, R_LOW, TW, R_LOW_H, Gfx.ITEM, 0.45f);
         im.pushClip(TX, TL_TOP, TW, TL_BOTTOM - TL_TOP);
@@ -3038,6 +3151,11 @@ final class EditorScreen implements CharterApp.View {
         if (im.modalOpen()) return;
         boolean in = im.hover(TX, TL_TOP, TW, TL_BOTTOM - TL_TOP);
         if (in && im.wheel != 0f) wheelTime();
+        if (in && im.pinch != 1f) {                         // two fingers (Kelvin 2026-12-17 「音频那里也可以双指缩放」)
+            double px = (beat - tlStart) / tlSpan;
+            tlSpan = Math.max(2.0, Math.min(512.0, tlSpan / im.pinch));
+            tlStart = beat - px * tlSpan;
+        }
         boolean onEdge = drag == D_NONE && in && im.my < R_UP - 2f && pvEdge(im.mx) != D_NONE;
         if (onEdge || drag == D_PV_START || drag == D_PV_END) im.cursor(Cursor.SystemCursor.HorizontalResize);
         boolean onVj = !big && !kf.active() && in && im.my >= R_FIELD && im.my < R_FIELD + R_FIELD_H + 1f;
@@ -3373,23 +3491,187 @@ final class EditorScreen implements CharterApp.View {
             String n = TOOL_NAMES[t];
             g.text(n, 32f, y + 35f, n.length() > 4 ? 8 : n.length() > 3 ? 10 : 11,
                 on ? Gfx.INK1 : Gfx.INK2, 1);
-            if (!TAB) g.text(TOOL_KEYS[t], 52f, y + 8f, 9, Gfx.INK3, 1);
+            if (!FINGER) g.text(TOOL_KEYS[t], 52f, y + 8f, 9, Gfx.INK3, 1);
             if (hv) im.cursor(Cursor.SystemCursor.Hand);
             if (im.click(new Im.Pair("tool", t), 6f, y, 52f, TOOL_H)) setTool(t);
         }
         g.line(14f, 116f, 50f, 116f, 1f, Gfx.LINE);
         g.line(14f, 561f, 50f, 561f, 1f, Gfx.LINE);
         g.line(14f, 669f, 50f, 669f, 1f, Gfx.LINE);
-        if (TAB) {                                          // the tablet has no Tab key
+        if (FINGER) {                                       // the tablet has no Tab key
             boolean up = s.placeLine == Line.UPPER;
-            if (im.click("rail-line", 6f, 676f, 52f, 36f)) s.placeLine = up ? Line.LOWER : Line.UPPER;
-            g.text(up ? "放上线" : "放下线", 32f, 686f, 11, up ? Gfx.INK1 : Gfx.GND, 1);
-            g.text("点这里换", 32f, 702f, 10, Gfx.INK3, 1);
-            return;
+            if (im.click("rail-line", 6f, 1000f, 52f, 46f)) s.placeLine = up ? Line.LOWER : Line.UPPER;
+            g.text(up ? "放上线" : "放下线", 32f, 1014f, 11, up ? Gfx.INK1 : Gfx.GND, 1);
+            g.text("点这里换", 32f, 1032f, 10, Gfx.INK3, 1);
         }
         fieldButton(676f);
         if (railToggle(1, 728f, "调线", "L", lineMode)) lineMode = !lineMode;
         if (railToggle(2, 780f, "大预览", "P", full)) setFull(!full);
+        railActions(840f);
+    }
+
+    /** The rail's 回溯, 导入 and 分享 (Kelvin 2026-12-17), and the Charter's version at its foot. */
+    private void railActions(float y) {
+        float h = 46f, gap = h + 6f;
+        if (railButton("rail-hist", y, h, "回溯")) openHistory();
+        if (railButton("rail-import", y + gap, h, "导入")) importChart();
+        if (railButton("rail-share", y + 2f * gap, h, "分享")) {
+            if (s.dirty) save(this::shareSong);
+            else shareSong();
+        }
+        g.text(CharterApp.VERSION, 32f, Gfx.H - 14f, 10, Gfx.INK3, 1);
+    }
+
+    /** A button on the rail with no state. @return true when clicked */
+    private boolean railButton(String id, float y, float h, String name) {
+        boolean hv = im.hover(6f, y, 52f, h);
+        if (hv) {
+            g.rrect(6f, y, 52f, h, 8f, Gfx.BTN);
+            im.cursor(Cursor.SystemCursor.Hand);
+        }
+        g.stroke(6f, y, 52f, h, 8f, 1f, Gfx.LINE, 1f);
+        g.text(name, 32f, y + h * 0.5f, 12, Gfx.INK2, 1);
+        return im.click(id, 6f, y, 52f, h);
+    }
+
+    /**
+     * 分享 (Kelvin 2026-12-17: 「分享至QQ/微信，移动端电脑端都做」): the whole song folder as a zip (导入谱面 reads it),
+     * handed to the platform: the share sheet on Android, the clipboard (paste into QQ / 微信) on the desktop.
+     */
+    private void shareSong() {
+        im.toast("正在打包「" + s.song.name() + "」…");
+        Library.Song song = s.song;
+        Thread t = new Thread(() -> {
+            File zip = null;
+            String err = null;
+            try {
+                zip = s.lib.packSong(song);
+            } catch (Exception e) {
+                err = e.getMessage();
+            }
+            File done = zip;
+            String why = err;
+            Gdx.app.postRunnable(() -> {
+                if (done == null) {
+                    im.toast("打包失败：" + why);
+                    return;
+                }
+                String msg = app.platform.share(done);
+                if (msg != null) im.toast(msg);
+            });
+        }, "charter-share");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    // ================================================================== 回溯 / 导入 (Kelvin 2026-12-17)
+
+    /** The 回溯 page's copies, newest first, or null when the page is closed. */
+    private List<FileHandle> hist;
+    private int histTop;
+
+    /** Opens the 回溯 page: this chart's backups and the autosave of unsaved work, newest first. */
+    private void openHistory() {
+        hist = new ArrayList<>(s.lib.backups(s.song, s.file.nameWithoutExtension()));
+        FileHandle a = s.lib.autosaved(s.song, s.diff);
+        if (a != null) hist.add(a);
+        hist.sort((x, y) -> Long.compare(copyTime(y), copyTime(x)));
+        histTop = 0;
+        pb.pause();
+    }
+
+    /** @return when a copy was made: the stamp in a backup's name, else the file's time */
+    private static long copyTime(FileHandle f) {
+        String n = f.nameWithoutExtension();
+        if (n.length() > 16) {
+            try {
+                return new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).parse(n.substring(n.length() - 15))
+                    .getTime();
+            } catch (ParseException ignored) {
+                // an autosave, or a name of another shape
+            }
+        }
+        return f.lastModified();
+    }
+
+    /** The 回溯 page: each copy with its time and a button that puts it in place of the chart (one undo step). */
+    private void historyPage() {
+        float w = Math.min(900f, Gfx.W - 160f), x = (Gfx.W - w) * 0.5f, top = 150f, rowH = 54f;
+        g.text("回溯 · " + s.song.name() + " · " + Gfx.diffName(s.diff), x, 44f, 20, Gfx.INK1);
+        g.wrap("每次保存前自动留一份旧谱面（同一张谱 5 分钟最多一份），「没保存的修改」是自动保存的那份。"
+            + "点「回到这里」换成那一份：撤销能回来，保存后才写进文件。", x, 74f, w, 13, Gfx.INK2);
+        if (im.button("hist-close", x + w - 110f, 20f, 110f, 40f, "关闭", Im.NORMAL, 14)
+            || im.key(Input.Keys.ESCAPE) || im.key(Input.Keys.BACK)) {
+            hist = null;
+            return;
+        }
+        int rows = Math.max(1, (int) ((Gfx.H - top - 70f) / rowH));
+        if (im.wheel != 0f) histTop += im.wheel > 0f ? 3 : -3;
+        histTop = MathUtils.clamp(histTop, 0, Math.max(0, hist.size() - rows));
+        if (hist.isEmpty()) g.text("这张谱还没有备份。", x, top + 20f, 14, Gfx.INK3);
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd  HH:mm:ss", Locale.ROOT);
+        for (int i = histTop; i < Math.min(hist.size(), histTop + rows); i++) {
+            FileHandle f = hist.get(i);
+            float y = top + (i - histTop) * rowH;
+            g.box(x, y, w, rowH - 8f, 6f, Gfx.BAR, Gfx.LINE);
+            boolean auto = f.parent().name().equals("autosave");
+            g.text(fmt.format(new Date(copyTime(f))), x + 16f, y + (rowH - 8f) * 0.5f, 15, Gfx.INK1);
+            g.text((auto ? "没保存的修改" : "保存前的版本") + " · " + Math.max(1L, f.length() / 1024L) + " KB",
+                x + 260f, y + (rowH - 8f) * 0.5f, 13, auto ? Gfx.GND : Gfx.INK3);
+            if (im.button(new Im.Pair("hist", i), x + w - 140f, y + 6f, 128f, rowH - 20f, "回到这里", Im.NORMAL, 13)) {
+                restoreFrom(f, fmt.format(new Date(copyTime(f))));
+            }
+        }
+        float by = Gfx.H - 60f;
+        if (histTop > 0 && im.button("hist-up", x, by, 120f, 40f, "上一页", Im.NORMAL, 14)) histTop -= rows;
+        if (histTop + rows < hist.size() && im.button("hist-down", x + 132f, by, 120f, 40f, "下一页", Im.NORMAL, 14)) {
+            histTop += rows;
+        }
+        if (!hist.isEmpty()) {
+            g.text("共 " + hist.size() + " 份", x + w, by + 20f, 13, Gfx.INK3, 2);
+        }
+    }
+
+    /** Asks, then puts copy {@code f} (made at {@code when}) in place of the chart. */
+    private void restoreFrom(FileHandle f, String when) {
+        im.open(new Im.Modal("回到这一份？", "换成 " + when + " 的谱面。现在的谱面撤销一步就回来，保存后才写进文件。",
+            new String[]{"回到这里", "取消"}, (b, t) -> {
+                if (b != 0) return;
+                try {
+                    s.replaceWith(f);
+                    hist = null;
+                    im.toast("已回到 " + when + " 的谱面（撤销能回来）");
+                } catch (Exception e) {
+                    im.toast("读不出这一份：" + e.getMessage());
+                }
+            }));
+    }
+
+    /**
+     * 导入谱面 in the editor (Kelvin 2026-12-17, both ways): a chart file in place of this difficulty (one undo step),
+     * or a zip / song folder as new songs, which the library imports.
+     */
+    private void importChart() {
+        im.open(new Im.Modal("导入谱面", "「导进当前难度」选一个谱面 .json，换掉现在的「" + Gfx.diffName(s.diff)
+            + "」（撤销能回来，保存后才写进文件）；「导成新歌」选 zip 或歌曲文件夹，回到曲库加成新歌。",
+            new String[]{"导进当前难度", "导成新歌", "取消"}, (b, t) -> {
+                if (b == 0) {
+                    app.platform.pickFile("导进当前难度", new String[]{"json"}, f -> {
+                        try {
+                            s.replaceWith(Gdx.files.absolute(f.getAbsolutePath()));
+                            im.toast("已导进 " + Gfx.diffName(s.diff) + "（撤销能回来）");
+                        } catch (Exception e) {
+                            im.toast("读不出这个谱面：" + e.getMessage());
+                        }
+                    });
+                } else if (b == 1) {
+                    confirmLeave(() -> {
+                        LibraryScreen l = new LibraryScreen(app, s.song);
+                        app.show(l);
+                        l.importPack();
+                    });
+                }
+            }));
     }
 
     /** The rail's 场地 (Kelvin 2026-12-11, where 吸附轨道 was): opens the 场地 page, or closes it in the 写谱 layout. */
@@ -3426,32 +3708,52 @@ final class EditorScreen implements CharterApp.View {
         return im.click(new Im.Pair("rail-t", i), 6f, y, 52f, 46f);
     }
 
+    /** How long 一格 has been held, and whether holding it already stepped (so letting go adds none). */
+    private float stepHeld;
+    private boolean stepRan;
+
     /**
      * The tablet's row of buttons under the preview: what the keyboard does on the desktop (Ctrl+Z / Y / C / V / A,
      * Del, Ctrl / Shift + click, ← →), then the note count and 统计.
      */
     private void touchBar() {
-        float x = PX, y = AB_Y, h = AB_H;
-        if (im.button("t-undo", x, y, 60f, h, "撤销", Im.NORMAL, 14)) undo();
-        if (im.button("t-redo", x + 66f, y, 60f, h, "重做", Im.NORMAL, 14)) redo();
-        x += 138f;
-        if (im.button("t-copy", x, y, 56f, h, "复制", Im.NORMAL, 14)) copy(false);
-        if (im.button("t-paste", x + 62f, y, 56f, h, "粘贴", Im.NORMAL, 14)) paste();
-        if (im.button("t-del", x + 124f, y, 56f, h, "删除", Im.DANGER, 14)) {
+        g.rect(65f, TL_BOTTOM, Gfx.W - 65f, Gfx.H - TL_BOTTOM, Gfx.BAR);
+        g.line(64f, TL_BOTTOM, Gfx.W, TL_BOTTOM, 1f, Gfx.LINE2);
+        float x = 80f, y = AB_Y, h = AB_H, w = 96f, d = w + 8f;
+        if (im.button("t-undo", x, y, w, h, "撤销", Im.NORMAL, 18)) undo();
+        if (im.button("t-redo", x + d, y, w, h, "重做", Im.NORMAL, 18)) redo();
+        x += 2f * d + 24f;
+        if (im.button("t-copy", x, y, w, h, "复制", Im.NORMAL, 18)) copy(false);
+        if (im.button("t-paste", x + d, y, w, h, "粘贴", Im.NORMAL, 18)) paste();
+        if (im.button("t-del", x + 2f * d, y, w, h, "删除", Im.DANGER, 18)) {
             if (veilTab() && s.veilSel != 0) deleteVeil();
             else deleteSel();
         }
-        if (im.button("t-all", x + 186f, y, 56f, h, "全选", Im.NORMAL, 14)) {
+        if (im.button("t-all", x + 3f * d, y, w, h, "全选", Im.NORMAL, 18)) {
             s.sel.clear();
             for (Doc.DNote n : s.doc.notes) s.sel.add(n.uid);
         }
-        if (im.button("t-multi", x + 248f, y, 56f, h, "多选", multi ? Im.ON : Im.NORMAL, 14)) multi = !multi;
-        x += 316f;
-        if (im.button("t-prev", x, y, 40f, h, "◀", Im.NORMAL, 14)) stepTime(-1);
-        if (im.button("t-next", x + 46f, y, 40f, h, "▶", Im.NORMAL, 14)) stepTime(1);
-        String n = (s.sel.isEmpty() ? "" : "已选 " + s.sel.size() + " · ") + "共 " + s.doc.notes.size();
-        g.text(n, SB_X - 10f, y + h * 0.5f, 12, Gfx.INK3, 2);
-        if (im.button("stats", SB_X, SB_Y, SB_W, SB_H, "统计", statsOpen ? Im.ON : Im.NORMAL, 13)) statsOpen = !statsOpen;
+        if (im.button("t-multi", x + 4f * d, y, w, h, "多选", multi ? Im.ON : Im.NORMAL, 18)) multi = !multi;
+        x += 5f * d + 24f;
+        boolean back = im.button("t-prev", x, y, w, h, "◀ 一格", Im.NORMAL, 18);
+        boolean fwd = im.button("t-next", x + d, y, w, h, "一格 ▶", Im.NORMAL, 18);
+        // held down (Kelvin 2026-12-17 「平板端长按"一格"可以持续前进」): after 0.4 s a step every 0.08 s
+        int dir = !im.down ? 0 : "t-prev".equals(im.active) && im.hover(x, y, w, h) ? -1
+            : "t-next".equals(im.active) && im.hover(x + d, y, w, h) ? 1 : 0;
+        if (dir == 0) {
+            stepHeld = 0f;
+        } else {
+            stepHeld += Gdx.graphics.getDeltaTime();
+            for (; stepHeld >= 0.4f; stepHeld -= 0.08f) {
+                stepTime(dir);
+                stepRan = true;
+            }
+        }
+        if ((back || fwd) && !stepRan) stepTime(back ? -1 : 1);   // a tap: one step on letting go
+        if (!im.down) stepRan = false;
+        String n = (s.sel.isEmpty() ? "" : "已选 " + s.sel.size() + " · ") + "共 " + s.doc.notes.size() + " 个音符";
+        g.text(n, SB_X - 14f, y + h * 0.5f, 15, Gfx.INK3, 2);
+        if (im.button("stats", SB_X, SB_Y, SB_W, SB_H, "统计", statsOpen ? Im.ON : Im.NORMAL, 18)) statsOpen = !statsOpen;
     }
 
     /** The tablet's − / + by the timeline's ruler: zoom about the playhead, as Ctrl + wheel does. */

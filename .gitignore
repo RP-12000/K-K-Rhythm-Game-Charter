@@ -171,3 +171,5 @@ Thumbs.db
 /_tmp/
 /_old_charter_*/
 charter.properties
+/share/
+last-view.properties

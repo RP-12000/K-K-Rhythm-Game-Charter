@@ -25,6 +25,8 @@ public final class Playback implements Disposable {
     private double pos;
     private long lastNanos = System.nanoTime();
     private double lastRaw = Double.NaN;
+    /** Counts {@link #load}s, so a decoded copy that comes back late for an older file is dropped. */
+    private int loads;
 
     public Playback(Platform platform) {
         this.platform = platform;
@@ -50,6 +52,47 @@ public final class Playback implements Disposable {
         } else if (f.extension().equalsIgnoreCase("wav")) {
             durationMs = WavDurationUtil.getDurationMillisSafe(f);
         }
+        if (music != null && !f.extension().equalsIgnoreCase("wav")) decodeLater(f);
+    }
+
+    /**
+     * 点播放要卡很久（Kelvin 2026-12-17：「现在点击播放，经常要卡很久才能播放成功，优化算法」）: on the desktop a compressed
+     * stream finds a place by decoding everything before it, a second or more deep into a song, on every play and
+     * seek. The platform decodes the song once into a plain copy off the GL thread ({@link Platform#decodedAudio});
+     * playback then moves over to it, where a seek only skips bytes.
+     */
+    private void decodeLater(FileHandle f) {
+        int load = ++loads;
+        Thread t = new Thread(() -> {
+            java.io.File wav;
+            try {
+                wav = platform.decodedAudio(f);
+            } catch (Exception e) {
+                Gdx.app.error("Charter", "no decoded copy of " + f.name() + ": " + e.getMessage());
+                return;
+            }
+            if (wav != null) Gdx.app.postRunnable(() -> useDecoded(load, wav));
+        }, "charter-decode");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
+    private void useDecoded(int load, java.io.File wav) {
+        if (load != loads || music == null) return;                  // another song was loaded since
+        Music m;
+        try {
+            m = Gdx.audio.newMusic(Gdx.files.absolute(wav.getAbsolutePath()));
+        } catch (Exception e) {
+            Gdx.app.error("Charter", "decoded copy unplayable: " + e.getMessage());
+            return;
+        }
+        m.setVolume(music.getVolume());
+        boolean wasPlaying = playing && started;
+        music.stop();
+        music.dispose();
+        music = m;                                       // same samples as the decoder's, so delayMs stays
+        if (wasPlaying) startMusic();
     }
 
     /** @return the song length in ms (0 when unknown). */
@@ -155,6 +198,7 @@ public final class Playback implements Disposable {
 
     @Override
     public void dispose() {
+        loads++;
         if (music != null) {
             music.stop();
             music.dispose();
