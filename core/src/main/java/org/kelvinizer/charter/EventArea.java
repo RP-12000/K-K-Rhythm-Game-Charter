@@ -30,7 +30,15 @@ import java.util.Locale;
  * settings above the columns.
  */
 final class EventArea {
-    private static final int G_NONE = 0, G_BODY = 1, G_START = 2, G_END = 3, G_RANGE = 4;
+    private static final int G_NONE = 0, G_BODY = 1, G_START = 2, G_END = 3, G_RANGE = 4,
+        G_PAN = 5, G_HOLD = 6;
+    /** A phone: how long a finger rests before it drags an event or draws a new one (Kelvin 2026-12-19). */
+    private static final float HOLD = 0.5f;
+    /** While {@link #G_HOLD}: what the hold turns into, and how long the finger has rested. */
+    private int gWant;
+    /** The event picked before the last press: two fingers put it back. */
+    private int wasCode, wasKind, wasIdx = -1;
+    private float gHeld;
     private static final Object GRAB = "ea-grab";
     private static final float EDGE = 6f, GAP = 3f;
     private final EditorScreen ed;
@@ -54,7 +62,17 @@ final class EventArea {
         this.ed = ed;
     }
 
-    private float colX(int i) {
+    /** @return the columns drawn last, left to right. */
+    int[] shownKinds() {
+        return kinds;
+    }
+
+    /** @return the width of each column drawn last. */
+    float columnWidth() {
+        return colW;
+    }
+
+    float colX(int i) {
         return cx0 + i * (colW + GAP);
     }
 
@@ -81,6 +99,11 @@ final class EventArea {
      * Draws the group of line {@code line} (天线, 地线, or a 浪花's or a selected key's uid), {@code head} left free
      * under its title (a selected key's own settings, {@link Inspector#keyHead}) and the columns that much lower.
      */
+    /** Shows this one event type's column alone (the phone's key window), −1 = all of them. */
+    int only = -1;
+    /** A selected key's columns on a computer, picked with its head's type buttons; null = {@link Chan#kinds}. */
+    int[] pick;
+
     void draw(int line, float x, float y, float w, float h, float head) {
         Gfx g = ed.g;
         Im im = ed.im;
@@ -89,19 +112,25 @@ final class EventArea {
         boolean cur = ed.evCode == code;
         g.box(x, y, w, h, 6f, Gfx.BAR, cur ? Gfx.SEL_LINE : Gfx.LINE);
         kinds = Chan.kinds(d, code);
+        if (only >= 0) kinds = new int[]{only};
+        else if (pick != null) kinds = pick;
         buttons.clear();
         String title = "事件 · " + ed.lineName(code);
+        boolean ph = Gfx.PHONE && g.zoom == 1f;     // bigger text and lane buttons (Kelvin 2026-12-19)
+        int ts = ph ? 16 : 13;
         if (code < 0) {
-            float bw = (w - g.width(title, 13) - 30f) / (d.lanes.size() + 1);
-            if (bw < 30f) title = ed.lineName(code);
-            float tx = x + 10f + g.width(title, 13) + 10f;
+            float bw = (w - g.width(title, ts) - 30f) / (d.lanes.size() + 1);
+            if (bw < 30f && !ph) title = ed.lineName(code);
+            float tx = x + 10f + g.width(title, ts) + 10f;
             laneRow(tx, y + 4f, x + w - 6f - tx);
         }
-        g.text(g.fit(title, 13, w - 20f), x + 10f, y + 15f, 13, cur ? Gfx.INK1 : Gfx.INK2);
+        if (only >= 0) title = g.fit(ed.lineName(code), ts, w - 100f);      // beside the window's ‹ and ×
+        g.text(g.fit(title, ts, w - 20f), x + 10f, y + (ph ? 22f : 15f), ts, cur ? Gfx.INK1 : Gfx.INK2);
         cx0 = x + 6f;
         colW = kinds.length == 0 ? 0f : (w - 12f - GAP * (kinds.length - 1)) / kinds.length;
         for (int i = 0; i < kinds.length; i++) {
-            g.text(Chan.name(kinds[i]), colX(i) + colW * 0.5f, y + 40f + head, 11, Chan.color(kinds[i]), 1);
+            g.text(Chan.name(kinds[i]), colX(i) + colW * 0.5f, y + (ph ? 42f : 40f) + head, ph ? 15 : 11,
+                Chan.color(kinds[i]), 1);
         }
         float top = ed.vTop + head, bot = ed.vBot;
         im.pushClip(x, top, w, bot - top);
@@ -127,6 +156,24 @@ final class EventArea {
             g.dashed(bx, top, bx, bot, 1f, 4f, Chan.color(k), 0.35f);
             blocks(k, list, null, 0f, cx, r[0], r[1], top, bot, inCol);
         }
+        Doc.DNote key = code > 0 ? d.byUid(code) : null;
+        if (key != null && !Chan.tide(key)) {   // a key: its judgement divides, after it hatched (Kelvin 2026-12-19)
+            float jy = ed.vy(key.judgement), x0 = x + 6f, x1 = x + w - 6f;
+            for (float t = top - (x1 - x0); t < jy; t += 9f) {          // lines going up to the right, cut to the area
+                float ax = x0, ay = t + (x1 - x0), bx = x1, by = t;
+                if (ay > jy) {
+                    ax += ay - jy;
+                    ay = jy;
+                }
+                if (by < top) {
+                    bx -= top - by;
+                    by = top;
+                }
+                if (bx > ax) g.line(ax, ay, bx, by, 1f, Gfx.INK2, 0.16f);
+            }
+            g.line(x0, jy, x1, jy, 1.4f, Gfx.SYNC);
+            g.text("判定", x1 - 2f, jy - 8f, 10, Gfx.SYNC, 2);
+        }
         float py = ed.vPlay;
         g.line(x + 2f, py, x + w - 2f, py, 1.6f, Gfx.INK1);
         im.popClip();
@@ -148,7 +195,9 @@ final class EventArea {
             float yy = ed.vy(b);
             boolean whole = Math.abs(b - Math.round(b)) < 1e-3f;
             g.line(cx, yy, cx + colW, yy, 1f, whole ? Gfx.SEL_LINE : Gfx.LINE2);
-            if (whole && numbers) g.text(Integer.toString(Math.round(b)), cx + 3f, yy - 7f, 9, Gfx.INK3);
+            if (!whole || !numbers) continue;
+            boolean ph = Gfx.PHONE && g.zoom == 1f;
+            g.text(Integer.toString(Math.round(b)), cx + 3f, yy - (ph ? 9f : 7f), ph ? 13 : 9, Gfx.INK3);
         }
     }
 
@@ -300,6 +349,9 @@ final class EventArea {
         if (im.pressed && !im.rightPressed && in && grab == G_NONE && im.active == null && !im.popupOpen()) {
             im.active = GRAB;
             long now = TimeUtils.millis();
+            wasCode = ed.evCode;
+            wasKind = ed.evKind;
+            wasIdx = ed.evIdx;
             boolean twice = now - lastClick < 400 && Math.abs(im.mx - lastX) < 6f && Math.abs(im.my - lastY) < 6f;
             lastClick = now;
             lastX = im.mx;
@@ -317,12 +369,14 @@ final class EventArea {
                     return;
                 }
                 aim(hotKind, j);                                // the editor opens on release
-                grab = hotMode;
+                grab = Gfx.PHONE ? G_HOLD : hotMode;
+                gWant = hotMode;
+                gHeld = 0f;
                 gEv = hotEv;
                 gKind = hotKind;
                 gS = hotEv.start;
                 gE = hotEv.end;
-            } else if (im.ctrl && col >= 0) {                // Ctrl + drag: a stretch of this column
+            } else if (im.ctrl && col >= 0) {                     // Ctrl + drag: a stretch of this column
                 grab = G_RANGE;
                 gCol = col;
                 gKind = kinds[col];
@@ -332,6 +386,18 @@ final class EventArea {
             } else {
                 ed.evCode = code;                       // K and 调线 act on this line now
                 ed.evIdx = -1;
+                // a finger has no wheel: dragging the empty part moves the time; resting on it 0.5 s first draws a
+                // new event as Ctrl + drag does (Kelvin 2026-12-19 「长按空白位置0.5秒开始拖动」)
+                if (Gfx.PHONE && col >= 0) {
+                    grab = G_HOLD;
+                    gWant = G_RANGE;
+                    gHeld = 0f;
+                    gCol = col;
+                    gKind = kinds[col];
+                    gS = ed.snap(ed.vBeat(im.my));
+                } else if (Gfx.PHONE && !ed.pb.playing()) {
+                    grab = G_PAN;
+                }
             }
             gBeat = ed.vBeat(im.my);
             gMarked = false;
@@ -344,6 +410,37 @@ final class EventArea {
                 s.changed(false);
             }
         }
+        if (Gfx.PHONE && im.pinching) {
+            // two fingers slide the time (Kelvin 2026-12-19 「事件那边也可以加一个双指的这种」); what the first of
+            // them pressed a moment ago is not picked or dragged
+            if (grab != G_NONE) {
+                if (gMarked) s.changed(false);
+                if (TimeUtils.millis() - lastClick < 500) {
+                    ed.evCode = wasCode;
+                    ed.evKind = wasKind;
+                    ed.pickEv(wasIdx);
+                }
+                grab = G_NONE;
+                gEv = null;
+                gMarked = false;
+            }
+            if (in && im.pinchDy != 0f && !ed.pb.playing()) {
+                ed.seekBeat(Math.max(0f, ed.beat + im.pinchDy / ed.g.zoom / ed.vPpb));
+            }
+        }
+        if (grab == G_HOLD) {                           // a phone: a rest turns into the drag, a move into time
+            gHeld += com.badlogic.gdx.Gdx.graphics.getDeltaTime();
+            if (im.released || !im.down) {
+                grab = gWant == G_RANGE ? G_NONE : gWant;
+                if (grab != G_NONE) release();
+            } else if (Math.hypot(im.mx - lastX, im.my - lastY) > 10f) {
+                grab = ed.pb.playing() ? G_NONE : G_PAN;
+                gEv = null;
+            } else if (gHeld >= HOLD) {
+                grab = gWant;
+                gBeat = ed.vBeat(im.my);
+            }
+        }
         if (grab == G_RANGE) {
             float b = ed.snap(ed.vBeat(im.my)), y0 = ed.vy(Math.max(b, gS)), y1 = ed.vy(Math.min(b, gS));
             ed.g.rect(colX(gCol), y0, colW, y1 - y0, Gfx.SYNC, 0.18f);
@@ -352,7 +449,11 @@ final class EventArea {
                 grab = G_NONE;
                 range(gKind, Math.min(b, gS), Math.max(b, gS));
             }
-        } else if (grab != G_NONE) {
+        } else if (grab == G_PAN) {
+            float to = Math.max(0f, ed.beat + gBeat - ed.vBeat(im.my));
+            if (im.released || !im.down) grab = G_NONE;
+            else if (Math.abs(to - ed.beat) > 1e-3f) ed.seekBeat(to);
+        } else if (grab != G_NONE && grab != G_HOLD) {
             if (im.released || !im.down) release();
             else dragTo();
         }
@@ -411,28 +512,46 @@ final class EventArea {
         ids.add(Chan.NO_LANE);
         for (Doc.DLane l : d.lanes) ids.add(l.id);
         ids.subList(1, ids.size()).sort(Integer::compare);
+        if (Gfx.PHONE) {                            // one finger-sized dropdown, beside 天线 / 地线 / 浪花…
+            String[] names = new String[ids.size()];
+            int sel = 0;
+            for (int i = 0; i < names.length; i++) {
+                names[i] = i == 0 ? "母线" : "轨道 " + EditorScreen.laneName(ids.get(i));
+                if (Chan.lane == ids.get(i)) sel = i;
+            }
+            int r = im.dropdown("ea-lanes" + code, x + w - 170f, y - 64f, 170f, EditorScreen.PHONE_BH, names[sel],
+                names, sel);
+            if (r != sel) pickLane(ids.get(r), r == 0, false);
+            return;
+        }
+        float bh = 22f;
         float bw = Math.min(56f, (w - 4f * (ids.size() - 1)) / ids.size());
         int size = bw < 34f ? 10 : 12;
         Color own = Chan.color(code == Chan.LINE_UP ? Chan.UP : Chan.LOW);
         for (int i = 0; i < ids.size(); i++) {
             int id = ids.get(i);
             float bx = x + i * (bw + 4f);
-            boolean lit = Chan.lane == id, on = i == 0 || Chan.view.contains(id), hv = im.hover(bx, y, bw, 22f);
+            boolean lit = Chan.lane == id, on = i == 0 || Chan.view.contains(id), hv = im.hover(bx, y, bw, bh);
             Color c = i == 0 ? own : Chan.laneColor(d, id);
-            g.box(bx, y, bw, 22f, 5f, lit ? Gfx.SEL : hv ? Gfx.BTN_HI : Gfx.BTN, lit ? c : Gfx.BTN_LINE);
-            if (on && i > 0) g.rect(bx + 5f, y + 17f, bw - 10f, 2f, c);
-            g.text(i == 0 ? "母线" : EditorScreen.laneName(id), bx + bw * 0.5f, y + 10f, size,
+            g.box(bx, y, bw, bh, 5f, lit ? Gfx.SEL : hv ? Gfx.BTN_HI : Gfx.BTN, lit ? c : Gfx.BTN_LINE);
+            if (on && i > 0) g.rect(bx + 5f, y + bh - 5f, bw - 10f, 2f, c);
+            g.text(i == 0 ? "母线" : EditorScreen.laneName(id), bx + bw * 0.5f, y + bh * 0.5f - 1f, size,
                 lit || on ? Gfx.INK1 : Gfx.INK3, 1);
-            buttons.put(id, new float[]{bx, y, bw, 22f});
+            buttons.put(id, new float[]{bx, y, bw, bh});
             if (hv) im.cursor(Cursor.SystemCursor.Hand);
-            if (!im.click(new Im.Pair("ea-lane" + code, id), bx, y, bw, 22f)) continue;
-            if (i == 0) Chan.lane = Chan.NO_LANE;
-            else Chan.tick(id, im.ctrl || im.shift);
-            boolean height = ed.evKind <= Chan.LOW || Chan.lift(ed.evKind);
-            if ((ed.evCode == Chan.LINE_UP || ed.evCode == Chan.LINE_LOW) && height) {
-                ed.evKind = Chan.kinds(d, ed.evCode)[0];
-                ed.evIdx = -1;
-            }
+            if (!im.click(new Im.Pair("ea-lane" + code, id), bx, y, bw, bh)) continue;
+            pickLane(id, i == 0, im.ctrl || im.shift);
+        }
+    }
+
+    /** Picks 母线 or lane {@code id} for the height columns ({@code more}: ticks it beside the others). */
+    private void pickLane(int id, boolean whole, boolean more) {
+        if (whole) Chan.lane = Chan.NO_LANE;
+        else Chan.tick(id, more);
+        boolean height = ed.evKind <= Chan.LOW || Chan.lift(ed.evKind);
+        if ((ed.evCode == Chan.LINE_UP || ed.evCode == Chan.LINE_LOW) && height) {
+            ed.evKind = Chan.kinds(ed.s.doc, ed.evCode)[0];
+            ed.evIdx = -1;
         }
     }
 

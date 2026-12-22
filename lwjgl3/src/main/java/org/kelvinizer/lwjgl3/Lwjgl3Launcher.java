@@ -12,12 +12,14 @@ import org.kelvinizer.charter.Gfx;
  * asks about unsaved work first. {@code -Dkk.autotest=<folder>} runs the self-test instead
  * (fixed 1920 × 1080 window, screenshots into that folder, then exits), {@code -Dkk.nexttest=<folder>} the
  * self-test of the 写谱 layout. {@code -Dkk.tablet=true} shows the
- * Android tablet's layout in a 16:10 window (to try it on a computer; text fields keep the keyboard).
+ * Android tablet's layout in a 16:10 window (to try it on a computer; text fields keep the keyboard),
+ * {@code -Dkk.phone=true} the phone's in a 19.5:9 window.
  */
 public class Lwjgl3Launcher {
     public static void main(String[] args) {
         if (StartupHelper.startNewJvmIfRequired()) return;
-        if (Boolean.getBoolean("kk.tablet")) Gfx.tablet();
+        if (Boolean.getBoolean("kk.phone")) Gfx.phone();
+        else if (Boolean.getBoolean("kk.tablet")) Gfx.tablet();
         String test = System.getProperty("kk.autotest");
         boolean fixed = test != null || System.getProperty("kk.nexttest") != null;
         CharterApp app = new CharterApp(new DesktopPlatform(), test);
@@ -29,6 +31,9 @@ public class Lwjgl3Launcher {
             if (Gfx.TABLET) c.setWindowedMode(2560, 1600);
             else c.setWindowedMode(1920, 1080);
             c.setResizable(false);
+        } else if (Gfx.PHONE) {
+            c.setWindowedMode(1266, 585);
+            c.setResizable(true);
         } else if (Gfx.TABLET) {
             c.setWindowedMode(1344, 840);
             c.setResizable(true);

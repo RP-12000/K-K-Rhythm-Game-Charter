@@ -29,6 +29,14 @@ public final class Gfx implements Disposable {
      * panel and its text look about as big on a 10–11 inch tablet as on a desktop screen.
      */
     public static boolean TABLET;
+    /**
+     * The phone layout (Kelvin 2026-12-18: 「强行把移动端兼容电脑版本的制谱器会导致按键过小」): a touch screen too
+     * small for the tablet's 写谱 layout. The editor is then drawn on a canvas 390 high and as wide as the screen
+     * (about one unit a dp), with its own bars and rails ({@code EditorScreen.PHONE}).
+     */
+    public static boolean PHONE;
+    /** The phone editor's canvas height. */
+    public static final float PHONE_H = 390f;
 
     public static final Color BG = c(0x070C27), BAR = c(0x0A1033), BAR2 = c(0x080E2C);
     public static final Color LINE = c(0x1E2650), LINE2 = c(0x141C4A);
@@ -71,6 +79,17 @@ public final class Gfx implements Disposable {
         TABLET = true;
         W = 1344f;
         H = 840f;
+    }
+
+    /** @return the editor's top bar height: 82 on a phone (0.75 cm on a Pixel 7: Kelvin 2026-12-19), 56 elsewhere. */
+    public static float barH() {
+        return PHONE ? 82f : 56f;
+    }
+
+    /** Switches to the phone layout (a tablet with a small screen); call before the app is created. */
+    public static void phone() {
+        tablet();
+        PHONE = true;
     }
 
     /**
@@ -205,8 +224,16 @@ public final class Gfx implements Disposable {
 
     // ================================================================== text
 
+    /**
+     * How much the batch magnifies what is drawn now ({@code Im.zoom}; 1 = not): text is then made at that many
+     * more pixels, so it stays sharp.
+     */
+    float zoom = 1f;
+
     public BitmapFont font(int size) {
-        BitmapFont f = fonts.get(size);
+        int key = zoom == 1f ? size : size + 1000 * Math.round(zoom * 100f);
+        float fontScale = this.fontScale * zoom;
+        BitmapFont f = fonts.get(key);
         if (f == null) {
             FreeTypeFontGenerator.FreeTypeFontParameter p = new FreeTypeFontGenerator.FreeTypeFontParameter();
             p.size = Math.round(size * fontScale);
@@ -218,7 +245,7 @@ public final class Gfx implements Disposable {
             f.getData().setScale(1f / fontScale);
             f.setUseIntegerPositions(fontScale == 1f);
             f.setFixedWidthGlyphs("0123456789");
-            fonts.put(size, f);
+            fonts.put(key, f);
         }
         return f;
     }

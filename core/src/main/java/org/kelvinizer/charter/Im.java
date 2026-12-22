@@ -50,6 +50,9 @@ public final class Im extends InputAdapter {
      */
     public boolean pinching;
     public float pinch = 1f;
+    /** While {@link #pinching}: how far down the point between the two fingers went since last frame. */
+    public float pinchDy;
+    private float midWas = Float.NaN;
     public boolean ctrl, shift, alt;
     public final IntArray keys = new IntArray();
     private String typed = "";
@@ -76,6 +79,8 @@ public final class Im extends InputAdapter {
     private final Rectangle popupRect = new Rectangle();
     private String[] popupItems;
     private int popupSel;
+    /** Height of a popup row: 30, taller on a phone. */
+    private float popupRow = 30f;
     private Object popupDoneId;
     private int popupDone = -1;
     private Modal modal;
@@ -211,11 +216,16 @@ public final class Im extends InputAdapter {
             float d = Vector2.dst(mx, my, p1x, p1y);
             if (pinchWas > 0f && d > 0f) pinch = d / pinchWas;
             pinchWas = d;
+            float mid = (my + p1y) * 0.5f;
+            pinchDy = Float.isNaN(midWas) ? 0f : mid - midWas;
+            midWas = mid;
             active = null;                                  // what the first finger pressed is let go untouched
             pressed = false;
             down = false;
         } else {
             pinchWas = 0f;
+            pinchDy = 0f;
+            midWas = Float.NaN;
         }
         wheel = rawScroll;
         rawScroll = 0f;
@@ -228,7 +238,7 @@ public final class Im extends InputAdapter {
             || Gdx.input.isKeyPressed(Input.Keys.SYM);
         shift = Gdx.input.isKeyPressed(Input.Keys.SHIFT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.SHIFT_RIGHT);
         alt = Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
-        blocked = modal != null || (popupId != null && popupRect.contains(mx, my));
+        blocked = modal != null || padId != null || (popupId != null && popupRect.contains(mx, my));
         focusLost = null;
         if (pressed && focus != null && !focusRect.contains(pressX, pressY)) {
             focusLost = focus;
@@ -300,11 +310,11 @@ public final class Im extends InputAdapter {
 
     /** Ends {@link #block}: a panel drawn now takes the mouse again (a modal or an open dropdown still holds it). */
     public void unblock() {
-        blocked = modal != null || (popupId != null && popupRect.contains(mx, my));
+        blocked = modal != null || padId != null || (popupId != null && popupRect.contains(mx, my));
     }
 
     public boolean modalOpen() {
-        return modal != null;
+        return modal != null || padId != null;
     }
 
     public boolean popupOpen() {
@@ -314,6 +324,41 @@ public final class Im extends InputAdapter {
     /** Drops keyboard focus without committing (e.g. when the edited object goes away). */
     public void unfocus() {
         focus = null;
+    }
+
+    // ================================================================== zoom
+
+    private float zoomX, zoomY, zoomK = 1f, zoomMx, zoomMy;
+
+    /**
+     * Magnifies everything drawn until {@link #unzoom} by {@code k} about the top-left based point (ox, oy), and
+     * takes the pointer into those coordinates: a panel laid out for a mouse grows to finger size on a phone
+     * (Kelvin 2026-12-19 「所有可按按键高度不小于0.5cm高，1cm长」) without a second layout.
+     */
+    public void zoom(float ox, float oy, float k) {
+        g.batch.flush();
+        float by = Gfx.H - oy;
+        g.batch.setTransformMatrix(g.batch.getTransformMatrix().idt().translate(ox, by, 0f).scale(k, k, 1f)
+            .translate(-ox, -by, 0f));
+        zoomX = ox;
+        zoomY = oy;
+        zoomK = k;
+        zoomMx = mx;
+        zoomMy = my;
+        mx = ox + (mx - ox) / k;
+        my = oy + (my - oy) / k;
+        g.zoom = k;
+    }
+
+    /** Ends {@link #zoom}. */
+    public void unzoom() {
+        if (zoomK == 1f) return;
+        g.batch.flush();
+        g.batch.setTransformMatrix(g.batch.getTransformMatrix().idt());
+        mx = zoomMx;
+        my = zoomMy;
+        zoomK = 1f;
+        g.zoom = 1f;
     }
 
     // ================================================================== clipping
@@ -525,7 +570,105 @@ public final class Im extends InputAdapter {
 
     private Object askId, typedId;
     private String typedText;
-    boolean textBox = Gdx.app.getType() == Application.ApplicationType.Android;
+    boolean textBox = Gdx.app.getType() == Application.ApplicationType.Android || Gfx.PHONE;
+
+    /**
+     * The number pad of a touch screen (Kelvin 2026-12-18, the phone layout): a numeric field opens it in place of
+     * the system keyboard, which would cover half of a phone in landscape. The first key replaces the old value.
+     */
+    private Object padId;
+    private String padUnit = "";
+    private final StringBuilder padBuf = new StringBuilder();
+    private boolean padFresh;
+    private static final String[] PAD_KEYS = {"7", "8", "9", "删", "4", "5", "6", "−", "1", "2", "3", ".", "取消", "0",
+        "确定"};
+
+    /** @return true while the number pad is open. */
+    public boolean padOpen() {
+        return padId != null;
+    }
+
+    private void drawPad() {
+        blocked = false;
+        float u = Gfx.H / Gfx.PHONE_H * (Gfx.PHONE ? 1f : 0.8f);         // a key about 9 mm on a phone
+        float kw = 58f * u, kh = 48f * u, gap = 6f * u, pad = 12f * u;
+        float w = 5f * kw + 4f * gap + 2f * pad, h = 5f * kh + 4f * gap + 2f * pad;
+        float x = (Gfx.W - w) * 0.5f, y = (Gfx.H - h) * 0.5f;
+        float kx = x + kw + gap;                            // the digits, right of the +1 / −1 column
+        int big = Math.round(20f * u), mid = Math.round(16f * u);
+        g.rect(0, 0, Gfx.W, Gfx.H, Gfx.BG, 0.6f);
+        g.box(x, y, w, h, 10f * u, Gfx.BAR, Gfx.SEL_LINE);
+        g.box(x + pad, y + pad, w - 2f * pad, kh, 6f * u, Gfx.FIELD, Gfx.GND);
+        if (padFresh && padBuf.length() > 0) {
+            float tw = g.width(padBuf.toString(), big);
+            g.rect(x + pad + 10f * u, y + pad + 8f * u, tw + 4f * u, kh - 16f * u, Gfx.GND, 0.32f);
+        }
+        g.text(padBuf.toString(), x + pad + 12f * u, y + pad + kh * 0.5f, big, Gfx.INK1);
+        g.text(padUnit, x + w - pad - 12f * u, y + pad + kh * 0.5f, mid, Gfx.INK3, 2);
+        int done = 0;                                       // 1 = 确定, −1 = 取消
+        for (int i = 0; i < PAD_KEYS.length; i++) {
+            int row = i / 4, col = i % 4;
+            boolean ok = i == 14;
+            float bx = kx + pad + col * (kw + gap), by = y + pad + (row + 1) * (kh + gap);
+            float bw = ok ? 2f * kw + gap : kw;
+            String k = PAD_KEYS[i];
+            if (!button(new Pair("pad", i), bx, by, bw, kh, k, ok ? PRIMARY : i == 12 ? GHOST : NORMAL,
+                i >= 12 ? mid : big)) continue;
+            if (ok) done = 1;
+            else if (i == 12) done = -1;
+            else if (i == 3) {
+                if (padFresh) padBuf.setLength(0);
+                else if (padBuf.length() > 0) padBuf.setLength(padBuf.length() - 1);
+            } else if (i == 7) {                            // the sign
+                if (padFresh) padBuf.setLength(0);
+                if (padBuf.length() > 0 && padBuf.charAt(0) == '-') padBuf.deleteCharAt(0);
+                else padBuf.insert(0, '-');
+            } else {
+                if (padFresh) padBuf.setLength(0);
+                if (!k.equals(".") || padBuf.indexOf(".") < 0) padBuf.append(k);
+            }
+            padFresh = false;
+        }
+        // +1 / −1 on the left, each two keys tall (Kelvin 2026-12-20 「这里圈起来的地方…+1或者-1」)
+        for (int i = 0; i < 2; i++) {
+            float by = y + pad + (1 + 2 * i) * (kh + gap);
+            if (button(new Pair("pad-step", i), x + pad, by, kw, 2f * kh + gap, i == 0 ? "+1" : "−1", NORMAL, big)) {
+                step(i == 0 ? 1 : -1);
+            }
+        }
+        if (key(Input.Keys.ESCAPE) || key(Input.Keys.BACK)) done = -1;
+        if (key(Input.Keys.ENTER)) done = 1;
+        for (int i = 0; i < typed.length(); i++) {          // a keyboard, when there is one
+            char ch = typed.charAt(i);
+            if ("0123456789.-".indexOf(ch) < 0) continue;
+            if (padFresh) padBuf.setLength(0);
+            padFresh = false;
+            padBuf.append(ch);
+        }
+        if (done != 0) {
+            Object id = padId;
+            padId = null;
+            askId = null;
+            if (done > 0) {
+                typedId = id;
+                typedText = padBuf.toString().trim();
+            }
+        }
+        blocked = true;
+    }
+
+    /** Adds d to the number on the pad, keeping its decimals; an empty or unreadable number counts as 0. */
+    private void step(int d) {
+        java.math.BigDecimal v;
+        try {
+            v = new java.math.BigDecimal(padBuf.toString().trim());
+        } catch (NumberFormatException e) {
+            v = java.math.BigDecimal.ZERO;
+        }
+        padBuf.setLength(0);
+        padBuf.append(v.add(java.math.BigDecimal.valueOf(d)).toPlainString());
+        padFresh = false;
+    }
 
     void answer(Object id, String text) {
         askId = null;
@@ -535,6 +678,14 @@ public final class Im extends InputAdapter {
 
     private void ask(Object id, String value, String unit, boolean numeric) {
         askId = id;
+        if (numeric) {                                      // the editor's own number pad, not the system keyboard
+            padId = id;
+            padUnit = unit != null ? unit : "";
+            padBuf.setLength(0);
+            padBuf.append(value);
+            padFresh = true;
+            return;
+        }
         Gdx.input.getTextInput(new Input.TextInputListener() {
             @Override public void input(String text) {
                 if (!id.equals(askId)) return;
@@ -872,8 +1023,9 @@ public final class Im extends InputAdapter {
         boolean hv = hover(x, y, w, h);
         if (hv) cursor(Cursor.SystemCursor.Hand);
         g.box(x, y, w, h, 6f, hv ? Gfx.BTN_HI : Gfx.BTN, Gfx.BTN_LINE);
-        float lw = g.width(label, 13);
-        g.text(label, x + w * 0.5f - 6f, y + h * 0.5f, 13, Gfx.INK1, 1);
+        int fs = Gfx.PHONE && h >= 50f ? 18 : 13;   // finger-sized ones read bigger
+        float lw = g.width(label, fs);
+        g.text(label, x + w * 0.5f - 6f, y + h * 0.5f, fs, Gfx.INK1, 1);
         g.caret(x + w * 0.5f - 6f + lw * 0.5f + 9f, y + h * 0.5f, 4f, Gfx.INK2);
         if (click(id, x, y, w, h)) {
             if (id.equals(popupId)) popupId = null;
@@ -883,10 +1035,17 @@ public final class Im extends InputAdapter {
                 popupSel = sel;
                 float pw = Math.max(w, 120f);
                 for (String s : items) pw = Math.max(pw, g.width(s, 13) + 30f);
-                float ph = items.length * 30f + 8f;
+                popupRow = Gfx.PHONE ? Math.min(Gfx.H > 500f ? 54f : 40f, (Gfx.H - 16f) / items.length) : 30f;
+                float ph = items.length * popupRow + 8f;
                 float py = y + h + 4f;
-                if (py + ph > Gfx.H - 4f) py = y - ph - 4f;
+                if (py + ph > Gfx.H - 4f) py = Math.max(4f, y - ph - 4f);
                 float px = Math.min(x, Gfx.W - pw - 4f);
+                if (zoomK != 1f) {                          // the list itself is drawn after the zoom, unmagnified
+                    pw = Math.max(pw * zoomK, 120f);
+                    px = zoomX + (x - zoomX) * zoomK;
+                    py = zoomY + (y + h + 4f - zoomY) * zoomK;
+                    if (py + ph > Gfx.H - 4f) py = Math.max(4f, zoomY + (y - zoomY) * zoomK - ph - 4f);
+                }
                 popupRect.set(px, py, pw, ph);
             }
         }
@@ -918,11 +1077,13 @@ public final class Im extends InputAdapter {
     public void overlay() {
         if (toast != null && toastT > 0f) {
             float a = Math.min(1f, toastT / 0.3f);
-            float tw = g.width(toast, 14) + 40f;
-            float tx = (Gfx.W - tw) * 0.5f, ty = Gfx.H - 96f;
-            g.rrect(tx, ty, tw, 36f, 18f, Gfx.SEL, 0.95f * a);
-            g.stroke(tx, ty, tw, 36f, 18f, 1f, Gfx.GND, 0.6f * a);
-            g.text(toast, Gfx.W * 0.5f, ty + 18f, 14, Gfx.INK1, a, 1);
+            // a phone's are bigger (Kelvin 2026-12-19 「撤销和重做的那个浮现的提示也小了」)
+            int fs = Gfx.PHONE ? 22 : 14;
+            float th = Gfx.PHONE ? 58f : 36f, tw = g.width(toast, fs) + th + 4f;
+            float tx = (Gfx.W - tw) * 0.5f, ty = Gfx.H - (Gfx.PHONE ? 300f : 96f);
+            g.rrect(tx, ty, tw, th, th * 0.5f, Gfx.SEL, 0.95f * a);
+            g.stroke(tx, ty, tw, th, th * 0.5f, 1f, Gfx.GND, 0.6f * a);
+            g.text(toast, Gfx.W * 0.5f, ty + th * 0.5f, fs, Gfx.INK1, a, 1);
         }
         if (popupId != null) {
             boolean was = blocked;
@@ -930,13 +1091,14 @@ public final class Im extends InputAdapter {
             Rectangle r = popupRect;
             g.box(r.x, r.y, r.width, r.height, 6f, Gfx.BAR, Gfx.SEL_LINE);
             for (int i = 0; i < popupItems.length; i++) {
-                float iy = r.y + 4f + i * 30f;
-                boolean hv = hover(r.x + 4f, iy, r.width - 8f, 30f);
+                float iy = r.y + 4f + i * popupRow;
+                boolean hv = hover(r.x + 4f, iy, r.width - 8f, popupRow);
                 if (hv) cursor(Cursor.SystemCursor.Hand);
-                if (hv || i == popupSel) g.rrect(r.x + 4f, iy, r.width - 8f, 30f, 4f,
+                if (hv || i == popupSel) g.rrect(r.x + 4f, iy, r.width - 8f, popupRow, 4f,
                     i == popupSel ? Gfx.SEL : Gfx.BTN);
-                g.text(popupItems[i], r.x + 14f, iy + 15f, 13, i == popupSel ? Gfx.INK1 : Gfx.INK2);
-                if (click(new Pair(popupId, i), r.x + 4f, iy, r.width - 8f, 30f)) {
+                g.text(popupItems[i], r.x + 14f, iy + popupRow * 0.5f, popupRow >= 50f ? 18 : 13,
+                    i == popupSel ? Gfx.INK1 : Gfx.INK2);
+                if (click(new Pair(popupId, i), r.x + 4f, iy, r.width - 8f, popupRow)) {
                     popupDoneId = popupId;
                     popupDone = i;
                     popupId = null;
@@ -949,6 +1111,7 @@ public final class Im extends InputAdapter {
             if (key(Input.Keys.ESCAPE)) popupId = null;
             blocked = was;
         }
+        if (padId != null) drawPad();
         if (modal != null) drawModal();
     }
 

@@ -83,10 +83,33 @@ public final class Session {
      * old file is left only in the editor's backups.
      */
     public static Session open(Library lib, Library.Song song, Difficulty d) throws Exception {
+        openNotes = -1;
+        openJson = -1;
+        // what was in use before this chart was touched: tells a full library apart from a chart that grows
+        Runtime rt = Runtime.getRuntime();
+        long before = rt.totalMemory() - rt.freeMemory();
+        try {
+            return read(lib, song, d);
+        } catch (OutOfMemoryError e) {
+            // refused with its numbers instead of closing the app (2026-12-20: a vivo tablet ran out of its 512 MB
+            // while the preview chart was parsed, and the log could not say which chart or how big)
+            FileHandle f = song.diffs[d.ordinal()].file;
+            throw new Exception("内存不够，这张谱面打不开。请把下面这行和这张谱面发给 Kelvin：\n" + song.id + " / "
+                + f.name() + "，文件 " + f.length() / 1024 + " KB，音符 " + openNotes + "，预览文本 "
+                + openJson / 1024 + " KB，内存上限 " + rt.maxMemory() / (1 << 20) + " MB，打开前已用 "
+                + before / (1 << 20) + " MB", e);
+        }
+    }
+
+    /** What {@link #open} had reached when it ran out of memory: the doc's notes and the preview text's bytes. */
+    private static int openNotes, openJson;
+
+    private static Session read(Library lib, Library.Song song, Difficulty d) throws Exception {
         FileHandle f = song.diffs[d.ordinal()].file;
         ChartHeaderReader.Header h = ChartHeaderReader.read(f);        // the version as the file itself writes it
         Chart c = ChartMapper.read(f, null, null);
         Session s = new Session(lib, song, d, f, Doc.fromChart(c));
+        openNotes = s.doc.notes.size();
         s.diskStamp = f.lastModified();
         Doc.readRelFlags(s.doc, f);
         StringBuilder note = new StringBuilder();
@@ -193,6 +216,16 @@ public final class Session {
         if (buildPending && System.currentTimeMillis() - lastBuild >= DRAG_BUILD_MS) rebuild();
     }
 
+    /** @return true when there is a step to undo. */
+    public boolean canUndo() {
+        return !undo.isEmpty();
+    }
+
+    /** @return true when there is a step to redo. */
+    public boolean canRedo() {
+        return !redo.isEmpty();
+    }
+
     public boolean undo() {
         if (undo.isEmpty()) return false;
         redo.push(doc);
@@ -230,6 +263,7 @@ public final class Session {
         lastBuild = System.currentTimeMillis();
         try {
             byte[] json = doc.toJson(SENTINEL).getBytes(StandardCharsets.UTF_8);
+            openJson = json.length;
             chart = ChartMapper.read(new ByteArrayInputStream(json), "editor");
             buildError = null;
             mapNotes();
@@ -374,11 +408,12 @@ public final class Session {
     /**
      * Writes the chart (after a backup of the old file) and shares the song texts and tempo with the
      * other difficulties. 迭代次数 never drops below the file's own count (写谱辅助 counts its edits
-     * there) and grows by one whenever the old file is backed up.
+     * there); an ordinary save no longer adds to it (Kelvin 2026-12-21: only a confirmed
+     * upload to the chart library is a version).
      */
     public void save() {
         doc.iterations = Math.max(doc.iterations, Doc.iterationsIn(file));
-        if (lib.backup(song, file)) doc.iterations++;
+        lib.backup(song, file);
         try {
             lib.writeChart(song, file, doc);
         } catch (java.io.IOException e) {

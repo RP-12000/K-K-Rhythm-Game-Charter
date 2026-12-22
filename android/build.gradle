@@ -33,7 +33,7 @@ android {
       aidl.setSrcDirs(['src/main/java'])
       renderscript.setSrcDirs(['src/main/java'])
       res.setSrcDirs(['res'])
-      assets.setSrcDirs(['../assets', seedDir])
+      assets.setSrcDirs(['../assets', seedDir, 'once'])
       jniLibs.setSrcDirs(['libs'])
     }
   }
@@ -51,7 +51,7 @@ android {
     minSdkVersion 26
     // 35, not 36: Android 16 ignores the landscape lock on tablets for apps that target 36
     targetSdkVersion 35
-    versionCode 1
+    versionCode 4
     versionName "$projectVersion"
   }
   compileOptions {

@@ -45,14 +45,20 @@ final class Inspector {
         "\u4e8b\u4ef6"};
     private static final String[] LINES = {"上线", "下线"}, LINES2 = {"天线", "地线"};
     /** The selected note's settings over its event columns ({@link #keyHead}): their height. */
-    static final float KEY_HEAD = 112f;
+    static final float KEY_HEAD = 146f;
     /** The selected note's pages in the note area's place ({@link #keyPage}). */
     static final int KP_TRAIL = 1, KP_GLITCH = 2, KP_DIST = 3, KP_MORE = 4;
-    private static final String[] KEY_PAGES = {"", "残影", "故障", "扭曲", "更多"};
+    private static final String[] KEY_PAGES = {"", "残影", "故障", "扭曲", "关键帧"};
     private float kpScroll;
     /** The note types in {@link NoteType} order: 类型 of one note and of a whole selection. */
     private static final String[] TYPES = {"水滴", "水流", "水雷", "浪花", "浪花水雷", "Drag"};
-    static final float TOP = 102f;
+    /** The editor's top bar ends here ({@link Gfx#barH}); the docked panel's tabs are the 46 under it. */
+    static final float BAR_Y = Gfx.barH();
+    /** A phone magnifies the pages this much: a 30-high field becomes 54 (0.5 cm on a Pixel 7). */
+    static final float PHONE_ZOOM = 1.8f;
+    /** The tab row's height (finger-sized on a phone). */
+    static final float TAB_H = Gfx.PHONE ? 54f : 46f;
+    static final float TOP = BAR_Y + TAB_H;
     /** 写谱 layout: 钉 and × over the content's top-right corner (there is no tab row). */
     private static final float PIN_Y = 67f, PIN_W = 28f, PIN_H = 26f;
     /** The panel's left edge and its columns, set by {@link #place}. */
@@ -98,7 +104,7 @@ final class Inspector {
     private float contentH;
     /** Panel drag: the thumb's grab offset (BAR) or the last pointer y (PAN). */
     private float grab;
-    private static final Object BAR = "insp-bar", PAN = "insp-pan";
+    private static final Object BAR = "insp-bar", PAN = "insp-pan", EVPAN = "insp-evpan", KPPAN = "insp-kppan";
     private static final float BAR_W = 14f;
     /** The 事件 page's event whose settings are open under its row, as last drawn. */
     private Doc.Ev shownEv;
@@ -130,7 +136,7 @@ final class Inspector {
 
     /** @return the panel's bottom: above the timeline in the 写谱 layout, else the window's. */
     static float bottom() {
-        return floating() ? EditorScreen.TL_TOP - 6f : Gfx.H;
+        return floating() ? EditorScreen.TL_TOP - 6f : Gfx.PHONE ? EditorScreen.AB_Y - 6f : Gfx.H;
     }
 
     /** @return the content's top: under the tab row when docked, just under the panel's edge in the 写谱 layout. */
@@ -149,6 +155,7 @@ final class Inspector {
             if (tab == NOTE || !pinned) close();
             return;
         }
+        if (t == NOTE && Gfx.PHONE) t = EVENT;      // a phone: the key's own window, or the 多选 one
         tab = t;
         shown = true;
         had = subject();
@@ -178,16 +185,30 @@ final class Inspector {
         boolean fl = floating();
         float bottom = bottom(), top = top();
         if (fl) {
-            g.rect(X, 56f, Gfx.W - X, bottom - 56f, Gfx.BAR);
-            g.stroke(X, 56f, Gfx.W - X, bottom - 56f, 4f, 1f, Gfx.SEL_LINE, 1f);
+            g.rect(X, BAR_Y, Gfx.W - X, bottom - BAR_Y, Gfx.BAR);
+            g.stroke(X, BAR_Y, Gfx.W - X, bottom - BAR_Y, 4f, 1f, Gfx.SEL_LINE, 1f);
         } else {
-            g.rect(X, 56f, Gfx.W - X, Gfx.H - 56f, Gfx.BAR);
-            g.line(X, 56f, X, Gfx.H, 1f, Gfx.LINE);
+            g.rect(X, BAR_Y, Gfx.W - X, bottom - BAR_Y, Gfx.BAR);
+            g.line(X, BAR_Y, X, bottom, 1f, Gfx.LINE);
             tabs();
         }
         // 写谱: the content under 钉 and × gets no mouse
         float pinX = Gfx.W - 18f - PIN_W * 2f - 4f;
         boolean onPin = fl && im.inside(pinX, PIN_Y, PIN_W * 2f + 4f, PIN_H), barOk = !onPin;
+        if (Gfx.PHONE && !fl && tab == EVENT) top = BAR_Y + 2f;         // a phone's event page has no row above it
+        if (tab == EVENT && !fl && ed.evKind != Chan.VJ) {  // docked: the event columns, a tapped event's numbers
+            ed.eventPane(X + 6f, top + 4f, Gfx.W - X - 12f, bottom - top - 8f);
+            return;
+        }
+        // a phone: the pages as the desktop has them, magnified to finger size (Kelvin 2026-12-19)
+        boolean zoomed = Gfx.PHONE && !fl;
+        float realW = Gfx.W;
+        if (zoomed) {
+            im.zoom(X, top, PHONE_ZOOM);
+            Gfx.W = X + (realW - X) / PHONE_ZOOM;
+            bottom = top + (bottom - top) / PHONE_ZOOM;
+            place(X);
+        }
         if (tab == EVENT) {                                 // 事件: its head stays put, only the list scrolls
             float mx0 = im.mx;
             if (onPin) im.mx = -1e4f;
@@ -246,6 +267,11 @@ final class Inspector {
             boolean hot = onBar || BAR.equals(im.active);
             g.rrect(Gfx.W - (hot ? 8f : 6f), by, hot ? 5f : 3f, nh, hot ? 2.5f : 1.5f, hot ? Gfx.INK3 : Gfx.SEL_LINE);
         }
+        if (zoomed) {
+            im.unzoom();
+            Gfx.W = realW;
+            place(X);
+        }
     }
 
     /** A push pin centred on (x, y): cap, body, collar and needle (Kelvin 2026-12-11: an icon, not the word 钉). */
@@ -258,17 +284,29 @@ final class Inspector {
 
     /** The docked panel's tab row (the 写谱 layout has none). */
     private void tabs() {
-        float tw = (Gfx.W - X) / TABS.length;
-        for (int i = 0; i < TABS.length; i++) {
-            float tx = X + i * tw;
-            boolean hv = im.hover(tx, 56f, tw, 46f);
+        if (Gfx.PHONE) {                            // no tabs (Kelvin 2026-12-19): the page's name, a way back
+            if (tab == EVENT) return;
+            g.text(TABS[tab], X + 18f, BAR_Y + TAB_H * 0.5f, 18, Gfx.INK1);
+            if (im.button("tab-back", Gfx.W - 12f - 150f, BAR_Y, 150f, TAB_H, "‹ 返回事件", Im.NORMAL, 17)) {
+                tab = EVENT;
+                had = subject();
+            }
+            g.line(X, TOP, Gfx.W, TOP, 1f, Gfx.LINE);
+            return;
+        }
+        int i0 = Gfx.PHONE ? 1 : 0;                 // a phone: 谱面 is the top bar's 谱面信息
+        float tw = (Gfx.W - X) / (TABS.length - i0);
+        for (int i = i0; i < TABS.length; i++) {
+            float tx = X + (i - i0) * tw;
+            boolean hv = im.hover(tx, BAR_Y, tw, TAB_H);
             if (hv) im.cursor(Cursor.SystemCursor.Hand);
-            if (im.click(new Im.Pair("tab", i), tx, 56f, tw, 46f)) {
+            if (im.click(new Im.Pair("tab", i), tx, BAR_Y, tw, TAB_H)) {
                 tab = i;
                 had = subject();
             }
-            g.text(TABS[i], tx + tw * 0.5f, 79f, 14, tab == i ? Gfx.INK1 : Gfx.INK2, 1);
-            if (tab == i) g.rect(tx, 99f, tw, 2f, Gfx.GND);
+            g.text(TABS[i], tx + tw * 0.5f, BAR_Y + TAB_H * 0.5f, Gfx.PHONE ? 17 : 14,
+                tab == i ? Gfx.INK1 : Gfx.INK2, 1);
+            if (tab == i) g.rect(tx, BAR_Y + TAB_H - 3f, tw, 2f, Gfx.GND);
         }
         g.line(X, TOP, Gfx.W, TOP, 1f, Gfx.LINE);
     }
@@ -733,56 +771,20 @@ final class Inspector {
     private void manyNotes(Session s, ArrayList<Doc.DNote> sel) {
         title("已选 " + sel.size() + " 个音符", null);
         int[] c = new int[NoteType.count()];
-        int up = 0;
-        for (Doc.DNote n : sel) {
-            c[n.type.ordinal()]++;
-            if (n.line == Line.UPPER) up++;
-        }
+        for (Doc.DNote n : sel) c[n.type.ordinal()]++;
         StringBuilder counts = new StringBuilder();
-        int same = -1;                                               // the type they all have, -1 when mixed
         for (int i = 0; i < c.length && i < TYPES.length; i++) {
             if (c[i] == 0) continue;
             if (counts.length() > 0) counts.append(" · ");
             counts.append(TYPES[i]).append(' ').append(c[i]);
-            if (c[i] == sel.size()) same = i;
         }
         g.text(counts.toString(), CX, y + 8f, 13, Gfx.INK2);
         y += 30f;
-        // 类型 of the whole selection in one click, as for one note (Kelvin 2026-12-03); lit when they all share one
-        int nt = im.segmented("m-type", CX, y, CW, 32f, TYPES, same);
-        if (nt != same && nt >= 0) {
-            s.mark();
-            for (Doc.DNote n : sel) setType(s, n, NoteType.of(nt));
-            s.changed(false);
-            im.toast("已把 " + sel.size() + " 个音符改成「" + TYPES[nt] + "」（可以撤销）");
-        }
-        y += 40f;
-        float bx = CX;
-        if (EditorScreen.big) {                       // 写谱 layout: the note area's column is the line
-            int li = up == sel.size() ? 0 : up == 0 ? 1 : -1;
-            int nl = im.segmented("m-line", CX, y, 160f, 32f, LINES, li);
-            if (nl != li && nl >= 0) {
-                s.mark();
-                for (Doc.DNote n : sel) n.line = nl == 0 ? Line.UPPER : Line.LOWER;
-                s.changed(false);
-            }
-            y += 40f;
-        }
-        float sh = num("m-shift", "整体平移", 0f, "拍");
-        if (!Float.isNaN(sh) && sh != 0f) {
-            s.mark();
-            for (Doc.DNote n : sel) n.shift(sh);
-            s.changed(false);
-        }
-        g.text("事件", CX, y + 15f, 13, Gfx.INK2);
+        y = manyEdit(s, sel, CX, y, CW);           // only 类型, 时长 and moving them (Kelvin 2026-12-19)
+        float bw = (CW - 8f) * 0.5f;                // and the mirrors (Kelvin 2026-12-19 「还有上下镜像/左右镜像之类的」)
+        if (im.button("m-mir", CX, y, bw, 30f, "左右镜像 ⇄", Im.NORMAL, 12)) ed.mirror();
+        if (im.button("m-flip", CX + bw + 8f, y, bw, 30f, "上下镜像 ⇅", Im.NORMAL, 12)) ed.mirrorUpDown();
         y += 38f;
-        divider();
-        templates(s, sel);
-        divider();
-        stillLine(s, sel);
-        divider();
-        keyframes(s, sel);
-        actions();
     }
 
     /**
@@ -794,6 +796,23 @@ final class Inspector {
         Keyframes kf = ed.kf;
         Doc.DNote n = sel.get(0);
         float[] ks = Keyframes.beats(n);
+        if (ed.keyPage == KP_MORE) {                // the 关键帧 page is all of it: open, no fold (Kelvin 2026-12-19)
+            kf.on = true;
+            g.text("◆", CX + 6f, y + 12f, 12, Gfx.SYNC, 1);
+            g.text("关键帧 · " + ks.length + " 个", CX + 20f, y + 12f, 13, Gfx.INK1);
+            y += 30f;
+        } else {
+            keyframesFold(kf, ks);
+        }
+        if (!kf.on) {
+            divider();
+            return;
+        }
+        keyframesOpen(s, sel, n, kf, ks);
+    }
+
+    /** The 关键帧 row that opens and shuts the card, elsewhere than the key's own 关键帧 page. */
+    private void keyframesFold(Keyframes kf, float[] ks) {
         boolean hv = im.hover(CX, y, CW, 36f);
         if (hv) im.cursor(Cursor.SystemCursor.Hand);
         g.box(CX, y, CW, 36f, 6f, kf.on ? Gfx.ITEM_ON : Gfx.ITEM,
@@ -803,10 +822,10 @@ final class Inspector {
         g.text(ks.length + (kf.on ? " 个 ▼" : " 个 ›"), CX + CW - 12f, y + 18f, 12, Gfx.INK3, 2);
         if (im.click("n-kf", CX, y, CW, 36f)) kf.on = !kf.on;
         y += 42f;
-        if (!kf.on) {
-            divider();
-            return;
-        }
+    }
+
+    /** The open 关键帧 card: how it works, the keyed beats, the values at the playhead. */
+    private void keyframesOpen(Session s, ArrayList<Doc.DNote> sel, Doc.DNote n, Keyframes kf, float[] ks) {
         caption("按 K 在播放头记一个关键帧；走到别的拍，拖预览里的 ◆（位置、横移）和 ○（旋转），或改下面的数，就又记一个。"
             + "两个关键帧之间自动过渡，最后一个之后回到平常的样子。");
         float b = kf.beat();
@@ -1053,10 +1072,77 @@ final class Inspector {
             return;
         }
         s.mark();
-        boolean auto = s.doc.autoTail(n);
-        n.duration = du;
-        if (auto) s.doc.setAutoTail(n);
+        lengthen(s, n, du);
         s.changed(false);
+    }
+
+    /** Gives {@code n} length {@code du} (no undo step of its own); a Drag has none. */
+    private void lengthen(Session s, Doc.DNote n, float du) {
+        if (n.type == NoteType.DRAG) return;
+        // a 水流 has a length: 0 makes it a 水滴, a 水滴 given one becomes a 水流 (Kelvin 2026-12-19)
+        if (n.type == NoteType.HOLD && du == 0f) {
+            setType(s, n, NoteType.TAP);
+        } else if (n.type == NoteType.TAP) {
+            n.duration = du;
+            setType(s, n, NoteType.HOLD);
+            s.doc.setAutoTail(n);
+        } else {
+            boolean auto = s.doc.autoTail(n) || !n.sustained();     // a 浪花 / 水雷 given a length: its tail too
+            n.duration = du;
+            if (auto) s.doc.setAutoTail(n);
+        }
+    }
+
+    /**
+     * What several picked notes can change together (Kelvin 2026-12-19 「多选的时候，只能改这几个：1. 按键种类 2. 时长
+     * 3. 时间/位置上整体平移」), on a computer's 音符 page and in a phone's 多选 window: 类型, 时长 and a move in beats
+     * and in lanes, each one undo step. A field is blank where the picked notes differ. @return the y under it.
+     */
+    float manyEdit(Session s, ArrayList<Doc.DNote> sel, float x, float yy, float w) {
+        int same = sel.get(0).type.ordinal();
+        float du = sel.get(0).duration;
+        Doc.DNote lane = null;
+        for (Doc.DNote n : sel) {
+            if (n.type.ordinal() != same) same = -1;
+            if (n.duration != du) du = Float.NaN;
+            if (lane == null && n.inLane()) lane = n;
+        }
+        float lw = 40f, fw = w - lw;
+        g.text("类型", x, yy + 15f, 13, Gfx.INK2);
+        int nt = im.dropdown("m-type", x + lw, yy, fw, 30f, same >= 0 ? TYPES[same] : "（不一样）", TYPES, same);
+        if (nt != same && nt >= 0) {
+            s.mark();
+            for (Doc.DNote n : sel) setType(s, n, NoteType.of(nt));
+            s.changed(false);
+            im.toast("已把 " + sel.size() + " 个音符改成「" + TYPES[nt] + "」（可以撤销）");
+        }
+        yy += 36f;
+        g.text("时长", x, yy + 15f, 13, Gfx.INK2);
+        float d = im.num("m-dur", x + lw, yy, fw, 30f, du, "拍");
+        if (!Float.isNaN(d) && d != du) {
+            if (d < 0f) {
+                im.toast("时长不能小于 0");
+            } else {
+                s.mark();
+                for (Doc.DNote n : sel) lengthen(s, n, d);
+                s.changed(false);
+            }
+        }
+        yy += 36f;
+        g.text("平移", x, yy + 15f, 13, Gfx.INK2);
+        float bw = lane != null ? (fw - 8f) * 0.5f : fw;
+        float sh = im.num("m-shift", x + lw, yy, bw, 30f, 0f, "拍");
+        if (!Float.isNaN(sh) && sh != 0f) {
+            s.mark();
+            for (Doc.DNote n : sel) n.shift(sh);
+            s.changed(false);
+        }
+        if (lane != null) {                         // a lane (or a snap step) to either side, all together
+            float lx = x + lw + bw + 8f, hw = (bw - 4f) * 0.5f;
+            if (im.button("m-lane-l", lx, yy, hw, 30f, "‹ 轨道", Im.NORMAL, 12)) stepLane(s, lane, -1);
+            if (im.button("m-lane-r", lx + hw + 4f, yy, hw, 30f, "轨道 ›", Im.NORMAL, 12)) stepLane(s, lane, 1);
+        }
+        return yy + 36f;
     }
 
     private void templates(Session s, ArrayList<Doc.DNote> sel) {
@@ -1694,6 +1780,21 @@ final class Inspector {
     }
 
     /**
+     * The phone's 自转 / 公转 switch under a key's 角度 column, which then shows that one's events (Kelvin 2026-12-19
+     * 「自转/公转是两套旋转事件，可以相互切换，只是公用一个显示的界面」); 公转's centre and radius stay in 更多.
+     * @return true when it was switched
+     */
+    boolean orbitSwitch(Doc.DNote n, float x, float yy, float w) {
+        Session s = ed.s;
+        int mode = im.segmented("k-orb", x, yy, w, 30f, new String[]{"自转", "公转"}, n.orbit ? 1 : 0);
+        if ((mode == 1) == n.orbit) return false;
+        s.mark();
+        for (Doc.DNote k : s.selected()) if (k.inLane()) k.orbit = mode == 1;
+        s.changed(false);
+        return true;
+    }
+
+    /**
      * 公转: the absolute centre (reference frame, y up) shared by the selected lane notes and its moves, then the
      * radius and the angle (Kelvin 2026-10-29 20:55, 21:13) and which wins a 物件坐标冲突.
      */
@@ -2014,6 +2115,8 @@ final class Inspector {
     // ================================================================== 事件编辑页
 
     private float evScroll;
+    /** The docked 事件 page's small window: the tapped event's numbers alone, no curve and no templates. */
+    boolean evPlain;
     private String trajName = "";
 
     // ================================================================== one selected note (写谱)
@@ -2024,11 +2127,12 @@ final class Inspector {
      * judgement; lane (or x on a 浪花), length, tail and wave speed; then 残影, 故障, 扭曲 and 更多, which open in the
      * note area's place ({@link #keyPage}), and 假键.
      */
-    void keyHead(Doc.DNote n, float x, float top, float w) {
+    float keyHead(Doc.DNote n, float x, float top, float w) {
         Session s = ed.s;
         ArrayList<Doc.DNote> sel = s.selected();
-        g.box(x, top, w, KEY_HEAD - 6f, 6f, Gfx.FIELD, Gfx.LINE);
-        float yy = top + 6f, cx = x + 8f;
+        boolean nar = w < 420f;                     // the phone's square window: the same things on more rows
+        if (!nar) g.box(x, top, w, KEY_HEAD - 6f, 6f, Gfx.FIELD, Gfx.LINE);
+        float yy = top + 6f, cx = x + 8f, lim = x + w - 8f;
         g.text("类型", cx, yy + 13f, 12, Gfx.INK2);
         int ti = n.type.ordinal();
         int nt = im.dropdown("k-type", cx + 32f, yy, 104f, 26f, TYPES[ti], TYPES, ti);
@@ -2038,21 +2142,23 @@ final class Inspector {
             s.changed(false);
         }
         int li = n.line == Line.UPPER ? 0 : 1;
-        int nl = im.segmented("k-line", cx + 148f, yy, 110f, 26f, LINES2, li);
+        int nl = im.segmented("k-line", cx + 148f, yy, nar ? 96f : 110f, 26f, LINES2, li);
         if (nl != li) {
             s.mark();
             n.line = nl == 0 ? Line.UPPER : Line.LOWER;
             s.changed(false);
         }
-        g.text("判定拍", cx + 272f, yy + 13f, 12, Gfx.INK2);
-        float j = im.num("k-j", cx + 316f, yy, 90f, 26f, n.judgement, "拍");
+        float jx = nar ? cx : cx + 272f;
+        if (nar) yy += 34f;
+        g.text("判定拍", jx, yy + 13f, 12, Gfx.INK2);
+        float j = im.num("k-j", jx + 44f, yy, 90f, 26f, n.judgement, "拍");
         if (!Float.isNaN(j) && j != n.judgement) {
             s.mark();
             n.retime(j - n.judgement);
             s.changed(false);
         }
         Note gn = s.note(n);
-        if (gn != null && gn.isSync()) g.text("同拍 " + gn.syncSize() + " 键", cx + 418f, yy + 13f, 12, Gfx.SYNC);
+        if (gn != null && gn.isSync()) g.text("同拍 " + gn.syncSize() + " 键", jx + 146f, yy + 13f, 12, Gfx.SYNC);
         yy += 34f;
         float rx = cx;
         if (n.inLane()) {
@@ -2075,29 +2181,72 @@ final class Inspector {
             }
             rx += 150f;
         } else {
-            g.text(n.spanned() ? "一段（更多里改）" : "整条线", rx, yy + 13f, 12, Gfx.INK3);
-            rx += 110f;
+            // 长度 (Kelvin 2026-12-20 「浪花现在不能改长度了」), in lanes: 16 = across the window; its curve is the 长度 column
+            g.text("长度", rx, yy + 13f, 12, Gfx.INK2);
+            float cell = EditorScreen.CELL, was = round2((n.spanned() ? n.spanW : Doc.DNote.DEFAULT_SPAN) / cell);
+            float v = im.num("k-span", rx + 30f, yy, 70f, 26f, was, "轨"), sw = v * cell;     // in lanes (2026-12-21)
+            if (Float.isFinite(v) && v >= 0f && v != was) {
+                s.mark();
+                for (Doc.DNote k : sel) if (k.canSpan()) k.spanW = sw;
+                s.changed(false);
+            }
+            rx += 112f;
         }
-        if (n.type == NoteType.TAP || n.type == NoteType.DRAG) {
+        if (n.type == NoteType.TAP || n.type == NoteType.HOLD) {
+            // 时长 and 尾长 always there; a 水滴 given either becomes a 水流 (Kelvin 2026-12-19, a phone first, then a
+            // computer too 「水滴的时长也和移动端的一样」)
+            boolean tap = n.type == NoteType.TAP;
+            g.text("时长", rx, yy + 13f, 12, Gfx.INK2);
+            float du = im.num("k-dur", rx + 30f, yy, 70f, 26f, tap ? 0f : n.duration, "拍");
+            if (!Float.isNaN(du) && du != (tap ? 0f : n.duration)) setDuration(s, n, du);
+            if (nar) {
+                rx = cx;
+                yy += 34f;
+            } else {
+                rx += 112f;
+            }
+            g.text("尾长", rx, yy + 13f, 12, Gfx.INK2);
+            float h = im.num("k-h", rx + 30f, yy, 70f, 26f, tap ? 0f : n.height, "");
+            if (!Float.isNaN(h) && h >= 0f && (!tap || h > 0f) && n.type == (tap ? NoteType.TAP : NoteType.HOLD)) {
+                s.mark();
+                if (tap) {
+                    n.duration = h / Doc.APPROACH;
+                    setType(s, n, NoteType.HOLD);
+                }
+                n.height = h;
+                n.autoH = s.doc.flowFall && Math.abs(h - s.doc.autoHeight(n)) < 1f ? h : Float.NaN;
+                s.changed(false);
+            }
+            rx += 112f;
+        } else if (n.type == NoteType.TAP || n.type == NoteType.DRAG) {
             g.text(n.type == NoteType.TAP ? "水滴没有时长" : "Drag 没有时长", rx, yy + 13f, 12, Gfx.INK3);
         } else {
             g.text("时长", rx, yy + 13f, 12, Gfx.INK2);
             float du = im.num("k-dur", rx + 30f, yy, 70f, 26f, n.duration, "拍");
             if (!Float.isNaN(du) && du != n.duration) setDuration(s, n, du);
             rx += 112f;
-            if (n.sustained()) {
-                boolean mine = n.type == NoteType.MINE || n.type == NoteType.TIDE_MINE;
+            // 浪花 / 潮汐, 水雷 / 轨道水雷, 浪花水雷 / 潮汐水雷 as 水滴 / 水流 (Kelvin 2026-12-19 「都是同一套逻辑」): 尾长 (红区)
+            // always there, given on the one without a length it gets one; 时长 0 takes it away
+            boolean pair = n.type == NoteType.MINE || n.type == NoteType.UNIVERSAL || n.type == NoteType.TIDE_MINE;
+            if (n.sustained() || pair) {
+                if (nar && rx + 100f > lim) {
+                    rx = cx;
+                    yy += 34f;
+                }
+                boolean mine = n.type == NoteType.MINE || n.type == NoteType.TIDE_MINE, len = n.sustained();
                 g.text(mine ? "红区" : "尾长", rx, yy + 13f, 12, Gfx.INK2);
-                float h = im.num("k-h", rx + 30f, yy, 70f, 26f, n.height, "");
-                if (!Float.isNaN(h) && h >= 0f) {
+                float h = im.num("k-h", rx + 30f, yy, 70f, 26f, len ? n.height : 0f, "");
+                if (!Float.isNaN(h) && h >= 0f && (len || h > 0f)) {
                     s.mark();
+                    if (!len) n.duration = h / Doc.APPROACH;
                     n.height = h;
                     n.autoH = s.doc.flowFall && Math.abs(h - s.doc.autoHeight(n)) < 1f ? h : Float.NaN;
                     s.changed(false);
                 }
                 rx += 112f;
             }
-            if (!n.type.inLane()) {
+            // a phone's window has no room for it: there the 波速 column is the wave speed (Kelvin 2026-12-20)
+            if (!n.type.inLane() && !nar) {
                 g.text("波动", rx, yy + 13f, 12, Gfx.INK2);
                 float ws = im.num("k-wave", rx + 30f, yy, 70f, 26f, n.waveSpeed, "波/拍");
                 if (Float.isFinite(ws) && ws != n.waveSpeed) {
@@ -2105,15 +2254,38 @@ final class Inspector {
                     n.waveSpeed = ws;
                     s.changed(false);
                 }
+                rx += 112f;                             // 假键 / 关键帧 after it, not over it
             }
         }
-        yy += 34f;
-        float bx = chip("k-trail", cx, yy, "残影", n.trails.size(), KP_TRAIL);
-        bx = chip("k-glitch", bx, yy, "故障", n.glitches.size(), KP_GLITCH);
-        bx = chip("k-dist", bx, yy, "扭曲", n.distortions.size(), KP_DIST);
+        // the phone's window: 假键 and 更多 after a key's 尾长 or 波动 when they fit, 残影 … beside the event types
+        boolean same = nar && rx > cx && rx + 122f <= lim && n.type != NoteType.DRAG;
+        if (!same) yy += 34f;
+        float bx = same ? rx - 8f : cx;
+        if (!nar) {
+            // a computer as a phone (Kelvin 2026-12-19 「把电脑版本的同步优化一下」): a button per event type, lit = its
+            // column shows; 残影 / 故障 / 扭曲 are event columns too, their other settings under 「参数」 on the column
+            int nk = n.canSpan() ? EditorScreen.KEY_KINDS.length : 8;        // 长度, 波速: a 浪花's
+            float tw = (lim - cx - 6f * (nk - 1)) / nk;
+            for (int i = 0; i < nk; i++) {
+                int k = EditorScreen.KEY_KINDS[i];
+                boolean on = EditorScreen.keyCols[i];
+                float tx = cx + i * (tw + 6f);
+                if (im.button(new Im.Pair("k-col", k), tx, yy, tw, 26f, Chan.name(k), on ? Im.ON : Im.GHOST, 12)) {
+                    EditorScreen.keyCol(i);             // at most three side by side (Kelvin 2026-12-19)
+                    ed.closeEv();
+                }
+                g.rect(tx + 6f, yy + 23f, tw - 12f, 2f, Chan.color(k));
+            }
+            yy += 32f;
+            bx = cx;
+        }
         if (n.canFake()) {
-            String f = n.fake ? "假键 ✓" : "假键";
+            String f = "假键";                          // lit is enough (Kelvin 2026-12-19)
             float fw = g.width(f, 12) + 22f;
+            if (nar && bx + fw > lim) {
+                bx = cx;
+                yy += 32f;
+            }
             if (im.button("k-fake", bx, yy, fw, 26f, f, n.fake ? Im.ON : Im.GHOST, 12)) {
                 s.mark();
                 for (Doc.DNote k : sel) if (k.canFake()) k.fake = !n.fake;
@@ -2121,7 +2293,18 @@ final class Inspector {
             }
             bx += fw + 8f;
         }
-        chip("k-more", bx, yy, "更多", 0, KP_MORE);
+        if (nar && bx + 50f > lim) {
+            bx = cx;
+            yy += 32f;
+        }
+        if (!nar) {
+            if (im.button("k-mir", bx, yy, 92f, 26f, "左右镜像 ⇄", Im.NORMAL, 12)) ed.mirror();
+            if (im.button("k-flip", bx + 100f, yy, 92f, 26f, "上下镜像 ⇅", Im.NORMAL, 12)) ed.mirrorUpDown();
+            bx += 200f;
+        }
+        chip("k-more", bx, yy, "关键帧", 0, KP_MORE);
+        if (!nar && n.inLane() && orbitSwitch(n, lim - 132f, yy - 2f, 132f)) ed.closeEv();
+        return yy + 30f;
     }
 
     /** One of {@link #keyHead}'s page buttons, lit while its page is open, its count after the name. @return next x. */
@@ -2145,7 +2328,8 @@ final class Inspector {
         Session s = ed.s;
         int page = ed.keyPage;
         g.box(x, top, w, h, 6f, Gfx.BAR, Gfx.SEL_LINE);
-        g.text(g.fit(ed.lineName(n.uid) + " · " + KEY_PAGES[page], 13, w - 60f), x + 12f, top + 16f, 13, Gfx.INK1);
+        String pn = KEY_PAGES[page];
+        g.text(g.fit(ed.lineName(n.uid) + " · " + pn, 13, w - 60f), x + 12f, top + 16f, 13, Gfx.INK1);
         if (im.button("kp-x", x + w - 34f, top + 4f, 26f, 24f, "×", Im.GHOST, 15)) {
             ed.keyPage = 0;
             return;
@@ -2159,6 +2343,10 @@ final class Inspector {
         FW = CX + CW - FX;
         try {
             if (im.hover(x, bt, w, bh) && im.wheel != 0f) kpScroll += im.wheel * 60f;
+            if (im.down && KPPAN.equals(im.active)) {       // a finger has no wheel: it drags the page
+                kpScroll -= im.my - grab;
+                grab = im.my;
+            }
             im.pushClip(x, bt, w, bh);
             y = bt + 6f - kpScroll;
             float yStart = y;
@@ -2171,6 +2359,10 @@ final class Inspector {
                     "键平常不扭曲（0）；1 = 默认强度，2 = 两倍，最多 " + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
             } else {
                 more(s, s.selected(), n);
+            }
+            if (im.pressed && !im.rightPressed && im.active == null && im.hover(x, bt, w, bh)) {
+                im.active = KPPAN;
+                grab = im.my;
             }
             float maxS = Math.max(0f, y + kpScroll - yStart - bh + 12f);
             kpScroll = Math.max(0f, Math.min(kpScroll, maxS));
@@ -2201,18 +2393,12 @@ final class Inspector {
                 : "浪花上") + "：落到浪花当时的高度，不分轨道，x 是离中轴多远。");
         }
         keyframes(s, sel);
-        title("运动（只影响画面）", null);
-        if (n.inLane()) {
-            offsetX(s, sel, n);
-            evGroup("n-offx-ev", "横移 OffsetX", Gfx.INK2, n.offEv, n, CH_OFFX, n.offsetX);
-            caption("有横移事件时，右边多一列「横移」。");
+        // the 关键帧 page (Kelvin 2026-12-19, a phone first, then a computer too): 横移 is an event type, 自转 / 公转 goes
+        // with 角度, 左右 / 上下镜像 are by the key's settings; 快捷运动, 判定线抖动 and 抵消判定线运动 are not offered here
+        if (n.inLane() && n.orbit) {
+            title("公转", null);
+            orbit(s, sel, n, (CX + CW - FX - 8f) / 2f);
         }
-        pivot(s, sel, n);
-        templates(s, sel);
-        divider();
-        stillLine(s, sel);
-        divider();
-        actions();
     }
 
     /**
@@ -2238,9 +2424,11 @@ final class Inspector {
             ed.closeEv();
             return;
         }
-        float zt = top + 32f, zh = Math.max(200f, (h - 32f) * 0.42f);
+        // the phone's panel is short: a small curve, so the fields under it are on screen
+        float zt = top + 32f, zh = Gfx.PHONE ? Math.max(84f, (h - 32f) * 0.36f) : Math.max(200f, (h - 32f) * 0.42f);
+        if (evPlain) zh = -6f;                              // numbers only
         Doc.DNote n = Chan.field(kind) ? null : d.byUid(code);
-        zoom(list, r, n, kind, Chan.base(d, code, kind), x + 8f, zt, w - 16f, zh);
+        if (!evPlain) zoom(list, r, n, kind, Chan.base(d, code, kind), x + 8f, zt, w - 16f, zh);
         float bt = zt + zh + 6f, bh = top + h - bt - 4f;
         float cx = CX, cw = CW, fx = FX, fw = FW, y0 = y;
         CX = x + 12f;
@@ -2249,6 +2437,10 @@ final class Inspector {
         FW = CX + CW - FX;
         try {
             if (im.hover(x, bt, w, bh) && im.wheel != 0f) evScroll += im.wheel * 60f;
+            if (im.down && EVPAN.equals(im.active)) {
+                evScroll -= im.my - grab;
+                grab = im.my;
+            }
             im.pushClip(x, bt, w, bh);
             y = bt + 4f - evScroll;
             float yStart = y;
@@ -2256,12 +2448,17 @@ final class Inspector {
             if (r[1] > r[0]) {
                 caption("选了相邻的 " + (r[1] - r[0] + 1) + " 段（第 " + Im.fmt(list.get(r[0]).start) + " → "
                     + Im.fmt(list.get(r[1]).end) + " 拍），下面改的是 #" + (ed.evIdx + 1) + "。");
-            } else {
+            } else if (!Gfx.PHONE && !evPlain) {
                 caption("Shift 点事件区里的事件 = 一直选到那一段，Ctrl 点 = 加上紧挨着的一段，上面一起放大。");
             }
             int size = list.size();
             eventCard(s, list, e, kind, Chan.scale(kind), Chan.unit(kind));
-            if (list.size() == size && list.indexOf(e) >= 0) trajectories(s, list, r, kind);
+            if (!evPlain && list.size() == size && list.indexOf(e) >= 0) trajectories(s, list, r, kind);
+            // a press no widget took drags the page (a finger has no wheel)
+            if (im.pressed && !im.rightPressed && im.active == null && im.hover(x, bt, w, bh)) {
+                im.active = EVPAN;
+                grab = im.my;
+            }
             float maxS = Math.max(0f, y + evScroll - yStart - bh + 12f);
             evScroll = Math.max(0f, Math.min(evScroll, maxS));
             im.popClip();
@@ -2427,7 +2624,8 @@ final class Inspector {
 
     /** @return {@code v} made valid for the channel (opacity 0–1), NaN with a toast when it cannot be. */
     private float fit(int kind, float v) {
-        if (kind == Chan.ALPHA || kind == Chan.NALPHA) return clamp(v, 0f, 1f);
+        if (kind == Chan.ALPHA || kind == Chan.NALPHA || kind == Chan.FX_TRAIL) return clamp(v, 0f, 1f);
+        if (kind == Chan.FX_GLITCH || kind == Chan.FX_DIST || kind == Chan.WIDTH) return Math.max(0f, v);
         if (kind == Chan.SCALE && v <= 0f) {
             im.toast("倍数要大于 0");
             return Float.NaN;
@@ -2438,6 +2636,10 @@ final class Inspector {
     /** The picked event's beats, values, ease and the rpe-next tools. */
     private void eventCard(Session s, List<Doc.Ev> list, Doc.Ev e, int kind, float sc, String unit) {
         int idx = list.indexOf(e);
+        if (evPlain) {
+            eventColumn(s, list, e, kind, sc, unit, idx);
+            return;
+        }
         float w2 = (CW - 8f) / 2f, w3 = (CW - 16f) / 3f;
         g.text("开始拍 · 结束拍", CX, y + 7f, 11, Gfx.INK3);
         y += 18f;
@@ -2489,7 +2691,8 @@ final class Inspector {
         float f = im.num(new Im.Pair("e-mul", idx), CX + w3 + 8f, y, w3, 30f, 1f, "数值 ×");
         if (im.button("e-del", CX + 2f * (w3 + 8f), y, w3, 30f, "删除", Im.DANGER, 12)) act = "del";
         y += 40f;
-        caption("粘合：开头接到前一段的结尾（时间和数值）。切割：在播放头切成两段。钩定：起始值和结束值一起改。"
+        // a phone has no room for it (Kelvin 2026-12-19 「底下的这一行字可以不要了」)
+        if (!Gfx.PHONE) caption("粘合：开头接到前一段的结尾（时间和数值）。切割：在播放头切成两段。钩定：起始值和结束值一起改。"
             + "数值 ×：两个值都乘这个数。");
         float nf = Float.isNaN(f) ? f : fit(kind, e.from * f), nt = Float.isNaN(f) ? f : fit(kind, e.to * f);
         if (!Float.isNaN(nf) && !Float.isNaN(nt)) {
@@ -2498,6 +2701,84 @@ final class Inspector {
             e.to = nt;
             s.changed(false);
         }
+        eventAct(s, list, e, idx, act);
+    }
+
+    /**
+     * 手机弹窗里的事件数字页（Kelvin 2026-12-19「开始拍/结束/起始值这些放在一竖列」）：每个数一行，缓动三个一行，
+     * 工具两个一行。
+     * The phone window's numbers page: one number a row, the eases three a row, the tools two a row.
+     */
+    private void eventColumn(Session s, List<Doc.Ev> list, Doc.Ev e, int kind, float sc, String unit, int idx) {
+        float lw = 58f, fx = CX + lw, fw = CW - lw;
+        g.text("开始拍", CX, y + 15f, 12, Gfx.INK2);
+        float a = im.num(new Im.Pair("e-s", idx), fx, y, fw, 30f, e.start, "拍");
+        y += 36f;
+        g.text("结束拍", CX, y + 15f, 12, Gfx.INK2);
+        float z = im.num(new Im.Pair("e-e", idx), fx, y, fw, 30f, e.end, "拍");
+        y += 36f;
+        g.text("起始值", CX, y + 15f, 12, Gfx.INK2);
+        float f0 = im.num(new Im.Pair("e-a", idx), fx, y, fw, 30f, round2(e.from * sc), unit);
+        y += 36f;
+        g.text("结束值", CX, y + 15f, 12, Gfx.INK2);
+        float f1 = im.num(new Im.Pair("e-b", idx), fx, y, fw, 30f, round2(e.to * sc), unit);
+        y += 38f;
+        g.text("缓动（最后一格自己填指数）", CX, y + 7f, 11, Gfx.INK3);
+        y += 18f;
+        float w3 = (CW - 12f) / 3f, w2 = (CW - 6f) / 2f, ex = Float.NaN;
+        for (int i = 0; i < Keyframes.EASES.length; i++) {
+            boolean cur = Math.abs(e.exp - Keyframes.EASES[i]) < 1e-3f;
+            if (im.button(new Im.Pair("e-ease", i), CX + i % 3 * (w3 + 6f), y + i / 3 * 36f, w3, 30f,
+                Keyframes.EASE_NAMES[i], cur ? Im.ON : Im.NORMAL, 11)) ex = Keyframes.EASES[i];
+        }
+        int last = Keyframes.EASES.length;
+        float tx = im.num(new Im.Pair("e-exp", idx), CX + last % 3 * (w3 + 6f), y + last / 3 * 36f, w3, 30f, e.exp, "");
+        if (tx > 0f) ex = tx;
+        else if (!Float.isNaN(tx)) im.toast("指数要大于 0");
+        y += (last / 3 + 1) * 36f + 4f;
+        if (!Float.isNaN(f0)) f0 = fit(kind, f0 / sc);
+        if (!Float.isNaN(f1)) f1 = fit(kind, f1 / sc);
+        if (!Float.isNaN(a) || !Float.isNaN(z) || !Float.isNaN(f0) || !Float.isNaN(f1) || !Float.isNaN(ex)) {
+            s.mark();
+            if (!Float.isNaN(a)) e.start = a;
+            if (!Float.isNaN(z)) e.end = z;
+            if (!Float.isNaN(a) || !Float.isNaN(z)) e.flow = Float.NaN;
+            if (!Float.isNaN(f0)) e.from = f0;
+            if (!Float.isNaN(f1)) e.to = f1;
+            if (hook && !Float.isNaN(f0)) e.to = f0;
+            else if (hook && !Float.isNaN(f1)) e.from = f1;
+            if (!Float.isNaN(ex)) e.exp = ex;
+            if (e.end < e.start) {
+                float t = e.start;
+                e.start = e.end;
+                e.end = t;
+            }
+            resort(s, list, e);
+        }
+        String act = null;
+        if (im.button("e-glue", CX, y, w2, 30f, "粘合前一事件", Im.NORMAL, 12)) act = "glue";
+        if (im.button("e-cut", CX + w2 + 6f, y, w2, 30f, "切割", Im.NORMAL, 12)) act = "cut";
+        y += 36f;
+        if (im.button("e-swap", CX, y, w2, 30f, "首尾交换", Im.NORMAL, 12)) act = "swap";
+        if (im.button("e-hook", CX + w2 + 6f, y, w2, 30f, hook ? "钩定 ✓" : "钩定", hook ? Im.ON : Im.NORMAL, 12)) {
+            hook = !hook;
+        }
+        y += 36f;
+        float f = im.num(new Im.Pair("e-mul", idx), CX, y, w2, 30f, 1f, "数值 ×");
+        if (im.button("e-del", CX + w2 + 6f, y, w2, 30f, "删除", Im.DANGER, 12)) act = "del";
+        y += 40f;
+        float nf = Float.isNaN(f) ? f : fit(kind, e.from * f), nt = Float.isNaN(f) ? f : fit(kind, e.to * f);
+        if (!Float.isNaN(nf) && !Float.isNaN(nt)) {
+            s.mark();
+            e.from = nf;
+            e.to = nt;
+            s.changed(false);
+        }
+        eventAct(s, list, e, idx, act);
+    }
+
+    /** One of the event card's tools: glue, cut, swap, del. */
+    private void eventAct(Session s, List<Doc.Ev> list, Doc.Ev e, int idx, String act) {
         if (act == null) return;
         Doc.Ev prev = idx > 0 ? list.get(idx - 1) : null;
         float b = ed.kf.beat();
@@ -2600,7 +2881,7 @@ final class Inspector {
             for (int i = 0; i < lay.count(); i++) if (lay.active(i)) idSet.add(lay.idAt(i)); // on screen now
         }
         Integer[] ids = idSet.toArray(new Integer[0]);
-        if (!EditorScreen.big) {                     // 写谱: the whole song's events first (Kelvin 2026-12-10)
+        if (EditorScreen.rows()) {                   // 写谱: the whole song's events first (Kelvin 2026-12-10)
             title("垂判 / 无垂判", d.vjudge.size() + " 个切换点");
             vjCard(s, d);
             divider();
@@ -2670,7 +2951,7 @@ final class Inspector {
             }
             y += 40f;
         }
-        if (!EditorScreen.big) return;               // 写谱: the 判定线 have their own events in the event area
+        if (EditorScreen.rows()) return;             // 写谱: the 判定线 have their own events in the event area
         divider();
         globalRows(s, d);
         divider();

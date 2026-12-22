@@ -30,7 +30,13 @@ final class Keyframes {
     static final int POS = 0, OFF = 1, ROT = 2, ALPHA = 3, CHANNELS = 4;
     /** A held note's 尾长 events: a column of its own in the event area, never keyed by K (past {@link #CHANNELS}). */
     static final int HEIGHT = 4;
-    static final String[] NAMES = {"位置", "横移", "旋转", "透明"};
+    /** A key's 公转角度 events, in the 角度 column's place on a phone; never keyed by K either. */
+    static final int ORBA = 5;
+    /** A key's 残影, 故障 and 扭曲 as events ({@link FxEvents}), a column each on a phone. */
+    static final int FX = 6;
+    /** A 浪花's 长度 and 波动速度 as events (Kelvin 2026-12-20), a column each; never keyed by K. */
+    static final int WIDTH = 9, WAVE = 10;
+    static final String[] NAMES = {"位置", "轨道", "旋转", "透明"};
     /** The easing tiles: the exponent of the span after a keyframe, and their names. */
     static final float[] EASES = {0.33f, 0.5f, 1f, 2f, 3f};
     static final String[] EASE_NAMES = {"先快后慢", "稍快后慢", "匀速", "稍慢后快", "先慢后快"};
@@ -47,6 +53,10 @@ final class Keyframes {
             case OFF: return n.offEv;
             case ROT: return n.rot;
             case HEIGHT: return n.heightEv;
+            case ORBA: return n.orbAngEv;
+            case FX: case FX + 1: case FX + 2: return FxEvents.list(n, ch - FX);
+            case WIDTH: return n.widthEv;
+            case WAVE: return n.waveEv;
             default: return n.alpha;
         }
     }
@@ -63,6 +73,10 @@ final class Keyframes {
             case OFF: return n.offsetX;
             case ROT: return 0f;
             case HEIGHT: return n.height;
+            case ORBA: return Float.isNaN(n.orbitAngle) ? 0f : n.orbitAngle;
+            case FX: case FX + 1: case FX + 2: return 0f;
+            case WIDTH: return n.spanned() ? n.spanW : Doc.DNote.DEFAULT_SPAN;
+            case WAVE: return n.waveSpeed;
             default: return 1f;
         }
     }
@@ -498,7 +512,8 @@ final class Keyframes {
         diamond(hMx, hMy, 8f, INK);
         if (grab != G_MOVE && grab != G_TURN) return;
         String tip = grab == G_TURN ? "旋转 " + num(valueAt(n, ROT, gBeat)) + "°"
-            : "位置 " + num(valueAt(n, POS, gBeat)) + (slides(n) ? " · 横移 " + num(valueAt(n, OFF, gBeat)) : "");
+            : "位置 " + num(valueAt(n, POS, gBeat))
+                + (slides(n) ? " · 轨道 " + Chan.show(Chan.OFF, valueAt(n, OFF, gBeat)) : "");
         tip += " · 记在第 " + Im.fmt(gBeat) + " 拍";
         float tw = g.width(tip, 12) + 18f;
         float tx = MathUtils.clamp(hMx - tw * 0.5f, EditorScreen.PX + 4f, EditorScreen.PX + EditorScreen.PW - tw - 4f);

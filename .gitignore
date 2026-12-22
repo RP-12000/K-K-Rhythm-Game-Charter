@@ -173,3 +173,5 @@ Thumbs.db
 charter.properties
 /share/
 last-view.properties
+# the chart library invite code the 上传 page uses; it goes into the packages, not to GitHub
+/assets/library-invite.txt

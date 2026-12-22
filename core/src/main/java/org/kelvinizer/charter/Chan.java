@@ -26,6 +26,12 @@ final class Chan {
     /** Channel kinds: the field's, then a 浪花's (the {@link Keyframes} channels + 10). */
     static final int UP = 0, LOW = 1, ROT_UP = 2, ROT_LOW = 3, ALPHA = 4, CAM = 5, SCALE = 6, VJ = 7,
         LIFT_UP = 8, LIFT_LOW = 9, POS = 10, OFF = 11, ROT = 12, NALPHA = 13, HEIGHT = POS + Keyframes.HEIGHT;
+    /** A key's 公转角度 events, shown in the 角度 column's place on a phone (Kelvin 2026-12-19). */
+    static final int ORBA = POS + Keyframes.ORBA;
+    /** A key's 残影 (its opacity), 故障 and 扭曲 (their strength) as event columns ({@link FxEvents}). */
+    static final int FX_TRAIL = POS + Keyframes.FX, FX_GLITCH = FX_TRAIL + 1, FX_DIST = FX_TRAIL + 2;
+    /** A 浪花's 长度 and 波动速度 as event columns (Kelvin 2026-12-20). */
+    static final int WIDTH = POS + Keyframes.WIDTH, WAVE = POS + Keyframes.WAVE;
     /** {@link #lane} while the 天线 / 地线 groups show the shared line itself (母线). */
     static final int NO_LANE = Integer.MIN_VALUE;
     /** The lane whose own stretch of line K and 调线 act on, or {@link #NO_LANE} for the shared line (母线). */
@@ -39,6 +45,8 @@ final class Chan {
         UPPER_LANE = {LIFT_UP, ROT_UP, ALPHA}, LOWER_LANE = {LIFT_LOW, ROT_LOW, ALPHA},
         TIDE = {POS, OFF, ROT, NALPHA}, TIDE_STILL = {POS, ROT, NALPHA}, NONE = {},
         TIDE_H = {POS, OFF, ROT, NALPHA, HEIGHT}, STILL_H = {POS, ROT, NALPHA, HEIGHT};
+    /** A 浪花's own columns after its others: 长度 and 波速 (Kelvin 2026-12-20). */
+    private static final int[] SHAPE = {WIDTH, WAVE};
     static final Color VJ_INK = Gfx.c(0xFF6FAE), DRAG = Gfx.c(0xFFE58A);
 
     private Chan() {
@@ -60,7 +68,11 @@ final class Chan {
         Doc.DNote t = d.byUid(code);
         if (t == null) return NONE;
         boolean off = tide(t) ? t.slides() : !t.offEv.isEmpty(), h = t.sustained();
-        return off ? h ? TIDE_H : TIDE : h ? STILL_H : TIDE_STILL;
+        int[] k = off ? h ? TIDE_H : TIDE : h ? STILL_H : TIDE_STILL;
+        if (!tide(t)) return k;
+        int[] all = java.util.Arrays.copyOf(k, k.length + SHAPE.length);
+        System.arraycopy(SHAPE, 0, all, k.length, SHAPE.length);
+        return all;
     }
 
     /** @return the picked lane ({@link #lane}) when the chart has it, else null (the shared line). */
@@ -107,13 +119,19 @@ final class Chan {
             case UP: case LOW: case LIFT_UP: case LIFT_LOW: return "高度";
             case ROT_UP: case ROT_LOW: return "倾斜";
             case ROT: return "角度";
+            case ORBA: return "公转角度";
+            case FX_TRAIL: return "残影";
+            case FX_GLITCH: return "故障";
+            case FX_DIST: return "扭曲";
+            case WIDTH: return "长度";
+            case WAVE: return "波速";
             case ALPHA: case NALPHA: return "透明";
             case HEIGHT: return "尾长";
             case CAM: return "镜头";
             case SCALE: return "缩放";
             case VJ: return "垂判";
             case POS: return "位置";
-            default: return "横移";
+            default: return "轨道";
         }
     }
 
@@ -128,8 +146,14 @@ final class Chan {
             case VJ: return "垂判 / 无垂判（全场）";
             case LIFT_UP: case LIFT_LOW: return "轨道 " + EditorScreen.laneName(lane) + " 这一段的高度（相对母线，往上为正）";
             case POS: return "位置（离线多远）";
-            case OFF: return "横移";
+            case OFF: return "轨道（横移，往右为正，1 = 一条轨道）";
             case ROT: return "角度（度，逆时针）";
+            case ORBA: return "公转角度（度，0° 朝右，逆时针）";
+            case FX_TRAIL: return "残影（透明度，整段一个值）";
+            case FX_GLITCH: return "故障强度";
+            case FX_DIST: return "扭曲强度";
+            case WIDTH: return "浪花长度（几条轨道，整条线 16）";
+            case WAVE: return "波动速度（波/拍，向右为正）";
             case HEIGHT: return "尾长 / 红区长度";
             default: return "透明度";
         }
@@ -140,12 +164,14 @@ final class Chan {
         switch (kind) {
             case UP: case LIFT_UP: return Gfx.SKY;
             case LOW: case LIFT_LOW: return Gfx.GND;
-            case ROT_UP: case ROT_LOW: case ROT: return Gfx.SYNC;
+            case ROT_UP: case ROT_LOW: case ROT: case ORBA: return Gfx.SYNC;
             case ALPHA: case NALPHA: return Gfx.INK2;
             case CAM: return Gfx.OK;
             case SCALE: return Gfx.FX;
             case VJ: return VJ_INK;
-            case HEIGHT: return Gfx.FX;
+            case HEIGHT: case FX_TRAIL: case FX_GLITCH: case FX_DIST: return Gfx.FX;
+            case WIDTH: return Gfx.WAVE;
+            case WAVE: return Gfx.SKY;
             default: return Gfx.TIDE;
         }
     }
@@ -214,8 +240,10 @@ final class Chan {
     static float scale(int kind) {
         switch (kind) {
             case UP: case LOW: case LIFT_UP: case LIFT_LOW: case POS: case HEIGHT: return 100f / 1200f;
-            case CAM: case OFF: return 100f / 1920f;
-            case ALPHA: case NALPHA: return 100f;
+            case CAM: return 100f / 1920f;
+            // 轨道 (横移) and 长度 in lanes (Kelvin 2026-12-21 「横移…做成以轨道为基准值」)
+            case OFF: case WIDTH: return 1f / EditorScreen.CELL;
+            case ALPHA: case NALPHA: case FX_TRAIL: case FX_GLITCH: case FX_DIST: return 100f;
             default: return 1f;
         }
     }
@@ -223,8 +251,10 @@ final class Chan {
     /** @return the unit after a shown value. */
     static String unit(int kind) {
         switch (kind) {
-            case ROT_UP: case ROT_LOW: case ROT: return "°";
+            case ROT_UP: case ROT_LOW: case ROT: case ORBA: return "°";
             case SCALE: return "×";
+            case OFF: case WIDTH: return " 轨";
+            case WAVE: return "波/拍";
             default: return "%";
         }
     }

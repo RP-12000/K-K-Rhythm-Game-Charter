@@ -17,9 +17,14 @@ import java.io.File;
  * copies the file as it is) or for the current jacket. Drawn by the library screen in place of itself.
  */
 final class JacketCrop {
-    /** Image area and side panel (top-left based; the tablet's fit its 1344 × 840, see {@link Gfx#TABLET}). */
-    private static final float AX = Gfx.TABLET ? 16f : 40f, AY = Gfx.TABLET ? 72f : 92f, AW = Gfx.TABLET ? 840f : 1300f,
+    /**
+     * Image area and side panel (top-left based; the tablet's fit its 1344 × 840, see {@link Gfx#TABLET}). A phone
+     * sets them in {@link #place} for its 720-high canvas (Kelvin 2026-12-19).
+     */
+    private static float AX = Gfx.TABLET ? 16f : 40f, AY = Gfx.TABLET ? 72f : 92f, AW = Gfx.TABLET ? 840f : 1300f,
         AH = Gfx.TABLET ? 752f : 948f, PX = Gfx.TABLET ? 872f : 1380f, PW = Gfx.TABLET ? 456f : 500f;
+    /** A phone's top bar, and how near a handle a finger has to land (the mouse: 14). */
+    private static final float PH_BAR = 62f, GRAB = Gfx.PHONE ? 44f : 14f, DOT = Gfx.PHONE ? 16f : 9f;
     private static final int NONE = 0, MOVE = 1, SIZE = 2;
     /** The box being edited: the 16:9 area or the circle. */
     static final int WIDE = 0, ROUND = 1;
@@ -39,7 +44,9 @@ final class JacketCrop {
     float wx, wy, ww, cx, cy, r;
     int mode = WIDE;
     /** Image placement on screen: top-left corner and scale. */
-    private final float ix, iy, k;
+    private float ix, iy, k;
+    /** The canvas width {@link #place} last fitted (a phone). */
+    private float placedW;
     private int drag;
     private float grabX, grabY;
     private boolean done;
@@ -76,6 +83,20 @@ final class JacketCrop {
             clamp();
         }
         if (Math.abs(w * WIDE_K - h) < 1f) mode = ROUND; // a 16:9 picture is its own 16:9 box: the circle is the choice
+    }
+
+    /** A phone: fits the image area and the panel to the canvas, which is as wide as the screen. */
+    private void place() {
+        placedW = Gfx.W;
+        PW = 520f;
+        PX = Gfx.W - PW - 12f;
+        AX = 12f;
+        AY = PH_BAR + 8f;
+        AW = PX - 12f - AX;
+        AH = Gfx.H - AY - 12f;
+        k = Math.min((AW - 48f) / w, (AH - 48f) / h);
+        ix = AX + (AW - w * k) * 0.5f;
+        iy = AY + (AH - h * k) * 0.5f;
     }
 
     /** The largest 16:9 box, centred (what the game shows without one). */
@@ -126,15 +147,19 @@ final class JacketCrop {
 
     /** Draws the dialog and handles its input. @return false once it is closed (saved or cancelled) */
     boolean frame() {
+        if (Gfx.PHONE && placedW != Gfx.W) place();
         input();
+        float bar = Gfx.PHONE ? PH_BAR : 56f;
+        int fs = Gfx.PHONE ? 20 : 16;
         g.rect(0f, 0f, Gfx.W, Gfx.H, Gfx.BG);
-        g.rect(0f, 0f, Gfx.W, 56f, Gfx.BAR);
-        g.line(0f, 56f, Gfx.W, 56f, 1f, Gfx.LINE);
+        g.rect(0f, 0f, Gfx.W, bar, Gfx.BAR);
+        g.line(0f, bar, Gfx.W, bar, 1f, Gfx.LINE);
         float x = 16f;
-        for (char c : "K&K CHARTER".toCharArray()) x += g.text(String.valueOf(c), x, 28f, 16, Gfx.INK1) + 4f;
-        g.text(g.fit("曲绘取景 · " + song.name(), 12, Gfx.W - 820f), x + 14f, 28f, 12, Gfx.INK3);
+        for (char c : "K&K CHARTER".toCharArray()) x += g.text(String.valueOf(c), x, bar * 0.5f, fs, Gfx.INK1) + 4f;
+        g.text(g.fit("曲绘取景 · " + song.name(), fs - 4, Gfx.W - 820f), x + 14f, bar * 0.5f, fs - 4, Gfx.INK3);
         image();
-        panel();
+        if (Gfx.PHONE) phonePanel();
+        else panel();
         if (im.key(Input.Keys.ESCAPE)) done = true;
         else if (im.key(Input.Keys.ENTER) && !done) save();
         return !done;
@@ -150,13 +175,13 @@ final class JacketCrop {
         boolean onHandle, inside;
         if (mode == WIDE) {
             float hx = toScreenX(wx + ww), hy = toScreenY(wy + ww * WIDE_K);
-            onHandle = Math.hypot(im.mx - hx, im.my - hy) <= 14f;
+            onHandle = Math.hypot(im.mx - hx, im.my - hy) <= GRAB;
             inside = mx >= wx && mx <= wx + ww && my >= wy && my <= wy + ww * WIDE_K;
         } else {
             float sx = screenX(), sy = screenY(), sr = screenR();
             float d = (float) Math.hypot(im.mx - sx, im.my - sy);
-            onHandle = Math.abs(d - sr) <= 12f
-                || Math.hypot(im.mx - sx - sr * 0.7071f, im.my - sy - sr * 0.7071f) <= 14f;
+            onHandle = (!Gfx.PHONE && Math.abs(d - sr) <= 12f)
+                || Math.hypot(im.mx - sx - sr * 0.7071f, im.my - sy - sr * 0.7071f) <= GRAB;
             inside = d < sr;
         }
         if (im.pressed && inArea) {
@@ -194,8 +219,9 @@ final class JacketCrop {
             clamp();
         }
         if (!im.down) drag = NONE;
-        if (inArea && im.wheel != 0f) {
-            float f = (float) Math.pow(0.94, im.wheel);
+        boolean pinch = inArea && im.pinching && im.pinch != 1f;   // two fingers size the box about its centre
+        if (pinch || (inArea && im.wheel != 0f)) {
+            float f = pinch ? im.pinch : (float) Math.pow(0.94, im.wheel);
             if (mode == WIDE) { // about the box's centre
                 float mcx = wx + ww * 0.5f, mcy = wy + ww * WIDE_K * 0.5f;
                 ww *= f;
@@ -219,8 +245,8 @@ final class JacketCrop {
             region(g, tex, bx, by, bw, bh, wideUv(), 1f);
             g.circle(sx, sy, sr, 1.5f, Gfx.INK3);                // the other box, faint
             g.stroke(bx, by, bw, bh, 2f, 2f, Gfx.SYNC);
-            g.disc(bx + bw, by + bh, 9f, Gfx.SYNC);
-            g.circle(bx + bw, by + bh, 9f, 2f, Gfx.INK1);
+            g.disc(bx + bw, by + bh, DOT, Gfx.SYNC);
+            g.circle(bx + bw, by + bh, DOT, 2f, Gfx.INK1);
         } else {
             float[] uv = roundUv();
             round(g, tex, sx - sr, sy - sr, 2f * sr, uv[0], uv[1], uv[2], uv[3], 0f, 0.6f);
@@ -228,8 +254,8 @@ final class JacketCrop {
             g.dashedRect(bx, by, bw, bh, Gfx.INK3, 0.8f);         // the other box, faint
             g.circle(sx, sy, sr, 2f, Gfx.PRI_TOP);
             float hx = sx + sr * 0.7071f, hy = sy + sr * 0.7071f;
-            g.disc(hx, hy, 9f, Gfx.PRI_TOP);
-            g.circle(hx, hy, 9f, 2f, Gfx.INK1);
+            g.disc(hx, hy, DOT, Gfx.PRI_TOP);
+            g.circle(hx, hy, DOT, 2f, Gfx.INK1);
         }
     }
 
@@ -274,6 +300,48 @@ final class JacketCrop {
         }
         if (im.button("crop-cancel", x + tw - 232f, by, 110f, 36f, "取消", Im.NORMAL)) done = true;
         if (im.button("crop-ok", x + tw - 110f, by, 110f, 36f, "确定", Im.PRIMARY)) save();
+    }
+
+    /**
+     * The phone's panel (Kelvin 2026-12-19「曲绘取景的界面还没改好」): the same choices with finger-sized buttons and
+     * larger text, the two previews side by side.
+     */
+    private void phonePanel() {
+        g.box(PX, AY, PW, AH, 12f, Gfx.BAR, Gfx.ITEM_LINE);
+        float x = PX + 20f, y = AY + 18f, tw = PW - 40f, bh = EditorScreen.PHONE_BH;
+        float hw = (tw - 10f) * 0.5f;
+        int m = mode;
+        if (im.button("crop-wide", x, y, hw, bh, "16:9 区域", mode == WIDE ? Im.ON : Im.NORMAL, 20)) m = WIDE;
+        if (im.button("crop-round", x + hw + 10f, y, hw, bh, "圆形区域", mode == ROUND ? Im.ON : Im.NORMAL, 20)) m = ROUND;
+        if (m != mode) {
+            mode = m;
+            drag = NONE;
+        }
+        y += bh + 18f;
+        y += g.wrap(mode == WIDE ? "选歌卡片和结算显示这一块。" : "地图上的洞和进歌时的转场显示这个圆。",
+            x, y, tw, 19, Gfx.INK1) + 8f;
+        y += g.wrap("拖框移动，拖角上的圆点或两指捏合调大小。图本身不裁。", x, y, tw, 17, Gfx.INK3) + 20f;
+        float ps = 170f, pw = tw - ps - 24f, ph = pw * WIDE_K, rx = x + pw + 24f;
+        region(g, tex, x, y, pw, ph, wideUv(), 1f);
+        if (mode == WIDE) g.stroke(x - 4f, y - 4f, pw + 8f, ph + 8f, 4f, 2f, Gfx.SYNC);
+        float[] uv = roundUv();
+        round(g, tex, rx, y, ps, uv[0], uv[1], uv[2], uv[3], ps * 0.5f, 1f);
+        if (mode == ROUND) g.circle(rx + ps * 0.5f, y + ps * 0.5f, ps * 0.5f + 4f, 2f, Gfx.PRI_TOP);
+        y += Math.max(ph, ps) + 26f;
+        g.text("卡片 / 结算", x, y, 16, Gfx.INK3);
+        g.text("洞 / 转场", rx, y, 16, Gfx.INK3);
+        y += 30f;
+        g.text(Math.round(ww) + " × " + Math.round(ww * WIDE_K) + " px", x, y, 17, Gfx.INK2);
+        g.text("直径 " + Math.round(2f * r) + " px", rx, y, 17, Gfx.INK2);
+        y += 34f;
+        if (picked != null) g.wrap("确定后原样复制成曲绘，旧曲绘移到 trash/", x, y, tw, 16, Gfx.INK3);
+        float by = AY + AH - bh - 18f, bw = EditorScreen.PHONE_BW + 20f;
+        if (im.button("crop-reset", x, by, bw, bh, "重置", Im.NORMAL, 19)) {
+            if (mode == WIDE) resetWide();
+            else resetRound();
+        }
+        if (im.button("crop-cancel", x + tw - 2f * bw - 12f, by, bw, bh, "取消", Im.NORMAL, 19)) done = true;
+        if (im.button("crop-ok", x + tw - bw, by, bw, bh, "确定", Im.PRIMARY, 19)) save();
     }
 
     /** @return the 16:9 box as texture coordinates {u0, v0, u1, v1} */

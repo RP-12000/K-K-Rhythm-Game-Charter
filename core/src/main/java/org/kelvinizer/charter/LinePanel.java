@@ -17,7 +17,9 @@ import java.util.List;
  * others (three at most), a double click on a 浪花 seeks to it. It is titled 浪花 and its scrollbar drags.
  */
 final class LinePanel {
-    private static final float ROW = 30f, BAR_W = 12f;
+    private static final float ROW = Gfx.PHONE ? 62f : 30f, BAR_W = Gfx.PHONE ? 30f : 12f, MID = (ROW - 4f) * 0.5f;
+    /** A phone's larger text (Kelvin 2026-12-19 「列表的字再大一点，按钮也稍微高一点」): added to every size. */
+    private static final int BIG = Gfx.PHONE ? 6 : 0;
     private static final Object BAR = "lp-bar";
     private final EditorScreen ed;
     private float scroll, grab;
@@ -28,8 +30,8 @@ final class LinePanel {
         this.ed = ed;
     }
 
-    /** @return the lines listed: 天线, 地线, then the 浪花 with bound keys or selected, by beat. */
-    private ArrayList<Integer> codes() {
+    /** @return the lines listed: 天线, 地线, then the 浪花 with bound keys, by beat (Kelvin 2026-12-19: only those). */
+    ArrayList<Integer> codes() {
         Doc d = ed.s.doc;
         ArrayList<Integer> out = new ArrayList<>();
         out.add(Chan.LINE_UP);
@@ -38,9 +40,7 @@ final class LinePanel {
         for (Doc.DNote n : d.notes) if (n.bound != 0) carriers.add(n.bound);
         ArrayList<Doc.DNote> tides = new ArrayList<>();
         for (Doc.DNote n : d.notes) {
-            if (Chan.tide(n) && (carriers.contains(n.uid) || ed.s.sel.contains(n.uid) || ed.shown.contains(n.uid))) {
-                tides.add(n);
-            }
+            if (Chan.tide(n) && carriers.contains(n.uid)) tides.add(n);
         }
         tides.sort((a, b) -> Float.compare(a.judgement, b.judgement));
         for (Doc.DNote n : tides) out.add(n.uid);
@@ -52,8 +52,9 @@ final class LinePanel {
         Im im = ed.im;
         Doc d = ed.s.doc;
         g.box(x, y, w, h, 6f, Gfx.BAR, Gfx.LINE);
-        g.text("浪花", x + 12f, y + 16f, 14, Gfx.INK1);
-        g.text("点一行在右边看 · Ctrl 点 = 几条一起看 · 双击浪花跳过去", x + 56f, y + 16f, 11, Gfx.INK3);
+        g.text("浪花", x + 12f, y + 16f, 14 + BIG, Gfx.INK1);
+        g.text(Gfx.PHONE ? "点一行看它 · 开着「多选」点 = 几条一起看" : "点一行在右边看 · Ctrl 点 = 几条一起看 · 双击浪花跳过去",
+            x + 56f + 3f * BIG, y + 16f, 11 + BIG / 2, Gfx.INK3);
         ArrayList<Integer> codes = codes();
         float top = y + 32f, viewH = h - 36f, contentH = codes.size() * ROW, maxS = Math.max(0f, contentH - viewH);
         // the scrollbar: drag the thumb, or press the track to centre the thumb there
@@ -77,10 +78,11 @@ final class LinePanel {
             boolean on = ed.shown.contains(c), hv = im.hover(x + 6f, ry, rw - 12f, ROW - 4f);
             g.box(x + 6f, ry, rw - 12f, ROW - 4f, 5f, on ? Gfx.ITEM_ON : hv ? Gfx.ITEM : Gfx.BAR,
                 on ? Gfx.GND : hv ? Gfx.SEL_LINE : Gfx.BAR);
-            g.disc(x + 20f, ry + 13f, 5f, dot(d, c));
-            g.text(ed.lineName(c), x + 32f, ry + 13f, 13, Gfx.INK1);
-            g.text(g.fit(info(d, c), 12, rw - 200f), x + 150f, ry + 13f, 12, Gfx.INK3);
-            if (on) g.text("显示中", x + rw - 16f, ry + 13f, 11, Gfx.GND, 2);
+            g.disc(x + 20f, ry + MID, 5f, dot(d, c));
+            g.text(ed.lineName(c), x + 32f, ry + MID, 13 + BIG, Gfx.INK1);
+            float ix = x + 150f + 6f * BIG;
+            g.text(g.fit(info(d, c), 12 + BIG / 2, x + rw - 50f - ix), ix, ry + MID, 12 + BIG / 2, Gfx.INK3);
+            if (on) g.text("显示中", x + rw - 16f, ry + MID, 11 + BIG / 2, Gfx.GND, 2);
             if (hv) im.cursor(Cursor.SystemCursor.Hand);
             if (im.click(new Im.Pair("lp-row", c), x + 6f, ry, rw - 12f, ROW - 4f)) {
                 long now = com.badlogic.gdx.utils.TimeUtils.millis();

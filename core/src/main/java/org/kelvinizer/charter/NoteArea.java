@@ -1,5 +1,6 @@
 package org.kelvinizer.charter;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Cursor;
 import com.badlogic.gdx.math.MathUtils;
@@ -33,7 +34,8 @@ import java.util.TreeSet;
  */
 final class NoteArea {
     private static final Object GRAB = "na-grab";
-    private static final int G_NONE = 0, G_PRESS = 1, G_MOVE = 2, G_LEN = 3, G_BOX = 4, G_PLACE = 5, G_SEEK = 6;
+    private static final int G_NONE = 0, G_PRESS = 1, G_MOVE = 2, G_LEN = 3, G_BOX = 4, G_PLACE = 5, G_SEEK = 6,
+        G_PAN = 7;
     static final float RULER = 34f;
     private static final float SEA_HALF = 960f, CELL = 240f;
     private static final Color SKY_KEY = Gfx.c(0x80F0FF), GND_KEY = Gfx.c(0x5AA8FF);
@@ -61,6 +63,8 @@ final class NoteArea {
     private Doc.DNote gNote;
     private Part gPart;
     private float gPx, gPy, gApplied, gXApplied;
+    /** The beat a box began on. */
+    private float gBoxBeat;
     private int gLaneApplied;
     private boolean gMarked;
     private final ArrayList<Doc.DNote> gSel = new ArrayList<>();
@@ -134,7 +138,7 @@ final class NoteArea {
         Im im = ed.im;
         Doc d = ed.s.doc;
         g.box(x, y, w, h, 6f, Gfx.BAR, Gfx.LINE);
-        tabs(x, y, w);
+        if (!Gfx.PHONE) tabs(x, y, w);              // a phone has its own 天线 / 地线 / 浪花… buttons above
         // the parts, side by side right of the ruler
         parts.clear();
         int[] cols = columns(d);
@@ -158,7 +162,7 @@ final class NoteArea {
             px += pw;
         }
         float top = ed.vTop, bot = ed.vBot;
-        for (Part p : parts) partHead(p, y + 30f);
+        for (Part p : parts) partHead(p, y + (Gfx.PHONE ? 4f : 30f));
         im.pushClip(x, top, w, bot - top);
         grid(x, w, top, bot);
         for (Part p : parts) columnsOf(p, top, bot);
@@ -167,6 +171,16 @@ final class NoteArea {
         Item hot = grab == G_NONE && im.hover(x + RULER, top, w - RULER, bot - top) ? hit(im.mx, im.my) : null;
         if (hot != null) outline(hot, Gfx.INK2, 1f);
         ghost(hot, x, w, top, bot);
+        if (grab == G_BOX && Gfx.PHONE) {
+            // a finger at the top or bottom edge moves the time on and the box goes on (Kelvin 2026-12-19 「如果我把手指
+            // 拖动的位置超出了屏幕，就自动滚动然后多选」)
+            float over = im.my < top + 14f ? top + 14f - im.my : im.my > bot - 14f ? bot - 14f - im.my : 0f;
+            if (over != 0f && !ed.pb.playing()) {
+                float sp = Math.signum(over) * Math.min(14f, 3f + Math.abs(over) * 0.25f);      // beats a second
+                ed.seekBeat(Math.max(0f, ed.beat + sp * Math.min(0.05f, Gdx.graphics.getDeltaTime())));
+            }
+            gPy = ed.vy(gBoxBeat);                  // where it began stays on its beat
+        }
         if (grab == G_BOX) {
             float bx = Math.min(gPx, im.mx), by = Math.min(gPy, im.my);
             g.rect(bx, by, Math.abs(im.mx - gPx), Math.abs(im.my - gPy), Gfx.GND, 0.12f);
@@ -470,6 +484,7 @@ final class NoteArea {
         boolean in = im.hover(x, top, w, h), onRuler = in && im.mx < x + RULER;
         if (in && im.wheel != 0f) ed.wheelV();
         if (in && im.pinch != 1f) ed.pinchV();
+        if (Gfx.PHONE && im.pinching) twoFingers(in);
         if (hot != null) im.cursor(Cursor.SystemCursor.Hand);
         else if (onRuler) im.cursor(Cursor.SystemCursor.VerticalResize);
         if (im.pressed && !im.rightPressed && in && grab == G_NONE && im.active == null && !im.popupOpen()) {
@@ -488,10 +503,39 @@ final class NoteArea {
         }
     }
 
+    /** What was picked before the last press, and when that was: two fingers put it back. */
+    private ArrayList<Integer> selWas;
+    private long pressAt;
+
+    /**
+     * 双指滑动（Kelvin 2026-12-19「右侧按键面板双指滑动/单指滑动都可以，双指就不会选择到。这在按键密集的区域很有用」）：
+     * 两根手指一起上下滑 = 挪时间；第一根手指刚才按中的键不算选中，也不拖、不放键。
+     * Two fingers sliding move the time; what the first of them pressed a moment ago is not picked, dragged or placed.
+     */
+    private void twoFingers(boolean in) {
+        Session s = ed.s;
+        if (selWas != null && TimeUtils.millis() - pressAt < 500) {
+            s.sel.clear();
+            s.sel.addAll(selWas);
+        }
+        selWas = null;
+        if (grab != G_NONE) {
+            if (gMarked) s.changed(false);
+            grab = G_NONE;
+            gNote = null;
+            gMarked = false;
+        }
+        if (in && ed.im.pinchDy != 0f && !ed.pb.playing()) {
+            ed.seekBeat(Math.max(0f, ed.beat + ed.im.pinchDy / ed.g.zoom / ed.vPpb));
+        }
+    }
+
     private void press(Item hot, boolean onRuler) {
         Im im = ed.im;
         Session s = ed.s;
         long now = TimeUtils.millis();
+        selWas = Gfx.PHONE ? new ArrayList<>(s.sel) : null;
+        pressAt = now;
         boolean twice = now - lastClick < 400 && Math.abs(im.mx - lastX) < 6f && Math.abs(im.my - lastY) < 6f;
         lastClick = now;
         lastX = im.mx;
@@ -528,7 +572,10 @@ final class NoteArea {
         Part p = partAt(im.mx);
         if (!ed.placing() || p == null) {
             if (!ed.adding()) s.sel.clear();
-            grab = G_BOX;
+            // a phone: the box needs 多选 on, a finger on the empty part moves the time otherwise (Kelvin 2026-12-19
+            // 「没有选择多选的时候，是可以拖动右侧的放按键的界面的」)
+            grab = Gfx.PHONE && !ed.adding() ? G_PAN : G_BOX;
+            gBoxBeat = ed.vBeat(im.my);
             return;
         }
         NoteType type = ed.placeType();
@@ -583,6 +630,11 @@ final class NoteArea {
             case G_SEEK:
                 ed.seekBeat(ed.snap(ed.vBeat(im.my)));
                 break;
+            case G_PAN: {
+                float to = Math.max(0f, ed.beat + gBoxBeat - ed.vBeat(im.my));
+                if (!ed.pb.playing() && Math.abs(to - ed.beat) > 1e-3f) ed.seekBeat(to);
+                break;
+            }
             default:
         }
     }
@@ -699,6 +751,7 @@ final class NoteArea {
         float x0 = Math.min(gPx, im.mx), x1 = Math.max(gPx, im.mx);
         float y0 = Math.min(gPy, im.my), y1 = Math.max(gPy, im.my);
         if (x1 - x0 < 3f && y1 - y0 < 3f) return;
+        layoutItems(Math.min(y0, ed.vTop), Math.max(y1, ed.vBot));  // the part of the box that scrolled out of sight too
         for (Item it : items) {
             float top = Math.min(it.tail, it.y - it.h * 0.5f), bottom = it.y + it.h * 0.5f;
             if (it.x + it.w >= x0 && it.x <= x1 && bottom >= y0 && top <= y1) ed.s.sel.add(it.n.uid);

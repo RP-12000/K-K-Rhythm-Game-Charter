@@ -1085,7 +1085,7 @@ final class AutoTest {
         String want = "?";
         try {
             FileHandle f = t.diffs[org.kelvinizer.library.Difficulty.SURFACE.ordinal()].file;
-            want = ChartMapper.read(f, null, null).noteCount() + " notes, 1, " + (Doc.iterationsIn(f) + 1);
+            want = ChartMapper.read(f, null, null).noteCount() + " notes, 1, " + Doc.iterationsIn(f);
             Session s = Session.open(app.lib, t, org.kelvinizer.library.Difficulty.SURFACE);
             r += ", opens with " + s.doc.notes.size() + " notes";
             s.save();
@@ -1198,8 +1198,7 @@ final class AutoTest {
         for (Library.Diff d : s.song.diffs) {
             if (d.d == s.diff || !d.exists()) continue;
             others++;
-            // an old file took the shared tempo and counted once; a v5 file is left alone (song.json has it)
-            int bump = v5(d.file) ? 0 : 1;
+            int bump = 0;                                     // a save no longer counts (Kelvin 2026-12-21)
             if (Doc.iterationsIn(d.file) == startIterations.getOrDefault(d.file.path(), 0) + bump) counted++;
         }
         s.save();
@@ -1214,9 +1213,9 @@ final class AutoTest {
         s.save();
         log("iterations: first save " + first + " (file " + onDisk + "), another save " + again + ", undo keeps "
             + undone + ", outside count " + s.doc.iterations + " (file " + Doc.iterationsIn(s.file)
-            + "), other difficulties counted once: " + counted + " of " + others + " (expect " + (base + 1) + " ("
-            + (base + 1) + "), " + (base + 1) + ", " + (base + 6) + ", " + (base + 11) + " ("
-            + (base + 11) + "), all)");
+            + "), other difficulties unchanged: " + counted + " of " + others + " (expect " + base + " ("
+            + base + "), " + base + ", " + (base + 5) + ", " + (base + 10) + " ("
+            + (base + 10) + "), all)");
     }
 
     /** Another tool rewrites the open chart file (like 写谱辅助 does): the editor must notice and offer a reload. */

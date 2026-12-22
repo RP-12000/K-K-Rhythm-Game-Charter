@@ -34,8 +34,8 @@ public final class Doc {
     public String title = "", artist = "", illustrator = "", charter = "", level = "";
     public String constant = "1";
     /**
-     * 迭代次数 (editor-only {@code "iterations"}, Kelvin 2026-10-16): how many backed-up versions the chart
-     * has been through. {@link Session#save} adds one whenever it backs the old file up; the game never reads it.
+     * 迭代次数 (editor-only {@code "iterations"}, Kelvin 2026-10-16): how many versions the chart has been
+     * through. An ordinary save keeps it (Kelvin 2026-12-21); the game never reads it.
      */
     public int iterations;
     /** Tempo segments, sorted by beat; never empty. The first one also covers earlier beats. */
@@ -385,6 +385,12 @@ public final class Doc {
         /** 横移 events (Kelvin 2026-10-28): the offset by beat; outside every event {@link #offsetX} applies. */
         public final ArrayList<Ev> offEv = new ArrayList<>();
         /**
+         * A 浪花's 长度 and 波动速度 as curves (Kelvin 2026-12-20: 「浪花…长度…作为可以改变的曲线参数出现」「波动速度也
+         * 一样」; game "widthEvents" / "waveSpeedEvents"): before the first event {@link #spanW} / {@link #waveSpeed}
+         * hold, after each event its end value.
+         */
+        public final ArrayList<Ev> widthEv = new ArrayList<>(), waveEv = new ArrayList<>();
+        /**
          * 公转 (§3, Kelvin 2026-10-29): lane notes turn about the absolute point ({@link #orbitX}, {@link #orbitY}) of
          * the 1920 × 1200 reference frame (y up) instead of their pivot; its moves hold their end value.
          */
@@ -508,6 +514,8 @@ public final class Doc {
             copyAll(move, n.move);
             copyAll(rot, n.rot);
             copyAll(offEv, n.offEv);
+            copyAll(widthEv, n.widthEv);
+            copyAll(waveEv, n.waveEv);
             n.orbit = orbit;
             n.orbitX = orbitX;
             n.orbitY = orbitY;
@@ -574,6 +582,8 @@ public final class Doc {
             shiftAll(move, db);
             shiftAll(rot, db);
             shiftAll(offEv, db);
+            shiftAll(widthEv, db);
+            shiftAll(waveEv, db);
             shiftAll(orbXEv, db);
             shiftAll(orbYEv, db);
             shiftAll(orbRadEv, db);
@@ -1064,6 +1074,8 @@ public final class Doc {
             n.move.sort(byStart);
             n.rot.sort(byStart);
             n.offEv.sort(byStart);
+            n.widthEv.sort(byStart);
+            n.waveEv.sort(byStart);
             n.orbXEv.sort(byStart);
             n.orbYEv.sort(byStart);
             n.orbRadEv.sort(byStart);
@@ -1144,7 +1156,7 @@ public final class Doc {
         readFlags(d, text);
         for (DNote n : d.notes) {
             for (List<Ev> list : java.util.Arrays.asList(n.move, n.rot, n.offEv, n.orbXEv, n.orbYEv, n.orbRadEv,
-                n.orbAngEv, n.alpha, n.heightEv)) {
+                n.orbAngEv, n.alpha, n.heightEv, n.widthEv, n.waveEv)) {
                 for (Ev e : list) if (Float.isNaN(e.flow)) e.rel = false;
             }
         }
@@ -1350,6 +1362,8 @@ public final class Doc {
             }
             read(n.rotationEvents(), x.rot);
             read(n.offsetXEvents(), x.offEv);
+            read(n.widthEvents(), x.widthEv);
+            read(n.waveSpeedEvents(), x.waveEv);
             if (n.orbit() != null) {
                 x.orbit = true;
                 x.orbitX = n.orbit().x();
@@ -1760,8 +1774,10 @@ public final class Doc {
         if (on != null) b.append(", \"x\": ").append(num(n.seaX)).append(", \"on\": ").append(on);
         else if (n.type.inLane()) b.append(", \"lane\": ").append(num(lanePos(n)));
         if (own != null) b.append(", \"bind\": ").append(own);
-        if (n.spanned()) b.append(", \"x\": ").append(num(n.spanX)).append(", \"width\": ")
-            .append(num(n.spanW));
+        // a length curve gives a 浪花 across the window a length: the default, two screens
+        boolean span = n.spanned() || n.canSpan() && !n.widthEv.isEmpty();
+        if (span) b.append(", \"x\": ").append(num(n.spanX)).append(", \"width\": ")
+            .append(num(n.spanned() ? n.spanW : DNote.DEFAULT_SPAN));
         b.append(", \"judgement\": ").append(num(n.judgement));
         boolean sus = n.sustained();
         if (sus) {
@@ -1784,6 +1800,8 @@ public final class Doc {
             b.append(", \"offsetXEvents\": ");
             events(b, n.offEv, "OffsetX");
         }
+        if (span && !n.widthEv.isEmpty()) events(b.append(", \"widthEvents\": "), n.widthEv, "Width");
+        if (!n.inLane() && !n.waveEv.isEmpty()) events(b.append(", \"waveSpeedEvents\": "), n.waveEv, "WaveSpeed");
         // the orbit replaces the pivot; its moves only with it (ChartFormatV5 does the same)
         if (n.inLane() && n.orbit) {
             b.append(", \"orbit\": [").append(num(n.orbitX)).append(", ").append(num(n.orbitY)).append(']');

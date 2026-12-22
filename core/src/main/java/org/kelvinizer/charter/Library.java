@@ -496,6 +496,14 @@ public final class Library {
         boolean first = true;
         for (Diff d : s.diffs) {
             if (!d.exists()) continue;
+            // a chart too big for this device is not read just to count it (2026-12-21: an old 51 MB 3D chart in
+            // the library of a 512 MB tablet filled the heap here, in the background, and closed the app)
+            long size = d.file.length();
+            if (size > Runtime.getRuntime().maxMemory() / TOO_BIG) {
+                d.error = "文件太大（" + size / (1 << 20) + " MB），这台设备读不了";
+                d.notes = 0;
+                continue;
+            }
             try {
                 Chart c = ChartMapper.read(d.file);
                 d.notes = c.noteCount();
@@ -507,9 +515,15 @@ public final class Library {
             } catch (Exception e) {
                 d.error = e.getMessage();
                 d.notes = 0;
+            } catch (OutOfMemoryError e) {
+                d.error = "内存不够，读不了";
+                d.notes = 0;
             }
         }
     }
+
+    /** A chart file larger than the heap limit over this is not parsed to count its notes (512 MB: 12.8 MB). */
+    private static final int TOO_BIG = 40;
 
     // ================================================================== changes
 
@@ -520,7 +534,7 @@ public final class Library {
     /**
      * Copies a file before it is overwritten: the first time in this session, then (for 回溯, Kelvin 2026-12-17) at
      * most every {@link #BACKUP_GAP_MS}. Nothing in backups is ever deleted here.
-     * @return whether this was the session's first copy (the file then counts one more 迭代, {@link Doc#iterations})
+     * @return whether this was the session's first copy
      */
     public boolean backup(Song s, FileHandle f) {
         if (f == null || !f.exists()) return false;
@@ -619,27 +633,6 @@ public final class Library {
         } else {
             Gdx.app.error("Charter", f.path() + " kept as v4: " + r.problems);
             f.writeString(new String(v4, java.nio.charset.StandardCharsets.UTF_8), false, "UTF-8");
-        }
-        edited(s);
-    }
-
-    /** On Android, the songs saved here are listed in this file for the game (its 单曲 plays them). */
-    public static final String EDITED = "edited.txt";
-
-    /**
-     * 同设备同步到游戏（Kelvin 2026-12-17）: on Android (where {@code kk.home} is set) notes that song {@code s} was
-     * changed here, so the game on the same device takes it (the charter's songs provider offers these and the songs
-     * that did not come with the APK).
-     */
-    private void edited(Song s) {
-        if (System.getProperty("kk.home") == null) return;              // the desktop edits the game's own folder
-        try {
-            FileHandle f = home.child(EDITED);
-            String all = f.exists() ? f.readString("UTF-8") : "";
-            for (String line : all.split("\n")) if (line.trim().equals(s.id)) return;
-            f.writeString(s.id + "\n", true, "UTF-8");
-        } catch (Exception e) {
-            Gdx.app.error("Charter", "edited.txt: " + e.getMessage());
         }
     }
 
@@ -827,10 +820,7 @@ public final class Library {
                 String text = d.file.readString("UTF-8");
                 String out = patchTopLevel(text, m);
                 if (out != null && !out.equals(text)) {
-                    if (backup(s, d.file)) {
-                        out = patchTopLevel(out, java.util.Collections.<String,
-                            Object>singletonMap("iterations", Doc.iterationsIn(text) + 1));
-                    }
+                    backup(s, d.file);
                     d.file.writeString(out, false, "UTF-8");
                 }
             } catch (Exception e) {
