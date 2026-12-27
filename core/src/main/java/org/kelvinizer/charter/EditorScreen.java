@@ -218,6 +218,8 @@ final class EditorScreen implements CharterApp.View {
     final CharterPreview pv;
     final Checks checks = new Checks();
     final Inspector insp;
+    /** The 水帘 / 漩涡 page in the event area (Kelvin 2026-12-27). */
+    final VeilPage veils;
     /** 关键帧 (Kelvin 2026-12-04): K, the timeline row, the preview handles. */
     final Keyframes kf = new Keyframes(this);
     int tool = T_SELECT;
@@ -338,8 +340,8 @@ final class EditorScreen implements CharterApp.View {
     /** The dragged veil, its handle and the centre shift applied so far (reference units). */
     private Doc.DVeil dVeil;
     private int dHandle;
-    /** The dragged polygon point where it was pressed. */
-    private float dPt0x, dPt0y;
+    /** The dragged 原点's or point's x and y when it was pressed. */
+    private float dVx0, dVy0;
     private float dVx, dVy;
     /** The veil frame {@link #veilFrame} last set: screen centre, cos / sin of the angle, pixels per unit. */
     private float vcx, vcy, vco, vsn, vks;
@@ -414,7 +416,7 @@ final class EditorScreen implements CharterApp.View {
     void openEv() {
         evOpen = true;
         clips.opened();
-        if (insp.shown && !insp.pinned) insp.close();
+        if (insp.covers() && !insp.pinned) insp.close();
     }
 
     /** Closes the event editor and lets go of its events (Kelvin 2026-12-11: × left them picked). */
@@ -422,6 +424,19 @@ final class EditorScreen implements CharterApp.View {
         evOpen = evMulti = false;
         clips.clear();
         evIdx = evLo = evHi = -1;
+    }
+
+    /**
+     * The event area turns to other columns: the picked events stay picked, so that some of 位置 and some of 角度 can be
+     * copied together (Kelvin 2026-12-27); on a phone, which shows one column at a time, while 多选 is on.
+     */
+    void otherColumns() {
+        if (Gfx.PHONE && !picking()) closeEv();
+    }
+
+    /** @return true while 多选 is on over picked events: a click on nothing or another column keeps them. */
+    boolean picking() {
+        return evMulti && evShown();
     }
 
     /** @return true while the event editor is drawn in the note area's place. */
@@ -467,6 +482,7 @@ final class EditorScreen implements CharterApp.View {
         pv = app.preview;
         pv.setChart(s.chart);
         insp = new Inspector(this);
+        veils = new VeilPage(this);
         insp.tab = TAB ? Inspector.EVENT : Inspector.NOTE;   // a phone's panel opens on the event area
         lines = new LinePanel(this);
         notesArea = new NoteArea(this);
@@ -624,6 +640,7 @@ final class EditorScreen implements CharterApp.View {
         }
         if (TAB && TR != Gfx.W - 12f) layout();        // the phone's canvas is as wide as its screen
         insp.tidy();
+        veils.tidy();
         if (statsOpen) im.block(STATS_X, STATS_Y, StatsPanel.W, StatsPanel.H);
         float ib = Inspector.bottom();
         boolean popWas = popOpen();
@@ -634,7 +651,7 @@ final class EditorScreen implements CharterApp.View {
         boolean mpWas = multiPop();
         if (popWas) im.block(popX(), POP_Y, popW(), POP_H);
         else if (mpWas) im.block(popX(), POP_Y, POP_H, MP_H);
-        boolean panelWas = !TAB && insp.shown;
+        boolean panelWas = !TAB && insp.covers();
         if (panelWas) im.block(Inspector.X, BAR_H, Gfx.W - Inspector.X, ib - BAR_H);
         preview();
         if (!TAB) parts();
@@ -720,7 +737,7 @@ final class EditorScreen implements CharterApp.View {
         if (im.key(Input.Keys.G)) setTool(T_DRAG);
         if (im.key(Input.Keys.TAB)) flipLine();
         if (im.key(Input.Keys.FORWARD_DEL) || im.key(Input.Keys.DEL)) {
-            if (veilTab() && s.veilSel != 0) deleteVeil();
+            if (veils.sel() != null && !clips.active()) deleteVeil();
             else deletePicked();
         }
         if (im.key(Input.Keys.M)) {
@@ -754,7 +771,9 @@ final class EditorScreen implements CharterApp.View {
             if (bindUid != 0) bindUid = 0;
             else if (evShown()) closeEv();
             else if (keyPage != 0) keyPage = 0;
+            else if (veils.fx != 0) veils.fx = 0;
             else if (!s.sel.isEmpty()) s.sel.clear();
+            else if (veils.on()) veils.leave();
             else if (!TAB && insp.shown) insp.close();
             else tool = T_SELECT;
         }
@@ -948,7 +967,7 @@ final class EditorScreen implements CharterApp.View {
         if (v == null) return;
         s.mark();
         if (!s.doc.veils.remove(v)) s.doc.curtains.remove(v);
-        s.veilSel = 0;
+        veils.close();
         s.changed(false);
     }
 
@@ -1045,8 +1064,8 @@ final class EditorScreen implements CharterApp.View {
             s.sel.addAll(it.uids);
         }
         if (it.veil != 0) {
-            s.veilSel = it.veil;
-            insp.show(s.doc.veils.contains(s.doc.veilByUid(it.veil)) ? Inspector.VEIL : Inspector.CURTAIN);
+            Doc.DVeil v = s.doc.veilByUid(it.veil);
+            if (v != null) veils.select(v);
         }
         if (!Float.isNaN(it.beat)) {
             pb.pause();
@@ -1535,15 +1554,15 @@ final class EditorScreen implements CharterApp.View {
         g.line(x0 + w, yt, x0 + w, yb, 2f, Gfx.GND, 0.8f);
     }
 
-    /** Picks a tool; 水帘 and 漩涡 also open their tab, whose list and card they work with. */
+    /** Picks a tool; 水帘 and 漩涡 also open their page, on the form for a new one. */
     void setTool(int t) {
         tool = t;
         if (t != T_SELECT) lastTool = t;
-        if (veilTool()) insp.show(t == T_VEIL ? Inspector.VEIL : Inspector.CURTAIN);
+        if (veilTool()) veils.open(t == T_CURTAIN);
     }
 
     /** @return true for the 水帘 and 漩涡 tools. */
-    private boolean veilTool() {
+    boolean veilTool() {
         return tool == T_CURTAIN || tool == T_VEIL;
     }
 
@@ -2069,60 +2088,79 @@ final class EditorScreen implements CharterApp.View {
 
     // ---- 水帘 and 漩涡 pages (Kelvin 2026-10-23)
 
-    /** @return true when the preview edits curtains or veils: their tab with the select tool, or their tool. */
+    /** @return true when the preview edits curtains or veils: their page with the select tool, or their tool. */
     private boolean veilPage() {
         return veilTab() && tool == T_SELECT || veilTool();
     }
 
-    /** @return true on the 水帘 or 漩涡 tab. */
+    /** @return true while the 水帘 / 漩涡 page is open. */
     private boolean veilTab() {
-        return insp.tab == Inspector.CURTAIN || insp.tab == Inspector.VEIL;
+        return veils.on();
     }
 
-    /** @return the selected veil when it belongs to the open tab, else null. */
+    /** @return the 水帘 or 漩涡 the open page is on, else null. */
     private Doc.DVeil selVeil() {
-        Doc.DVeil v = s.doc.veilByUid(s.veilSel);
-        return v != null && veilList().contains(v) ? v : null;
+        return veils.sel();
     }
 
-    /** @return what the open 水帘 or 漩涡 tab shows. */
+    /** @return every 水帘, then every 漩涡. */
     List<Doc.DVeil> veilList() {
-        return insp.tab == Inspector.VEIL ? s.doc.veils : s.doc.curtains;
+        ArrayList<Doc.DVeil> all = new ArrayList<>(s.doc.curtains);
+        all.addAll(s.doc.veils);
+        return all;
     }
 
     /**
-     * The exact outline of every curtain or veil of the open tab showing at the playhead; the selected one in accent,
-     * dimmed outside its time, with its centre and the handles to drag.
+     * The exact outline of every 水帘 and 漩涡 showing at the playhead; the selected one in accent, dimmed outside its
+     * time, with its 原点 and the handles to drag. Its points are numbered as in the event area, the ones looked at
+     * there in their columns' colour with a dashed line from the 原点 (Kelvin 2026-12-27).
      */
     private void veilOverlays() {
-        List<Doc.DVeil> list = veilList();
-        for (int i = 0; i < list.size(); i++) {
-            Doc.DVeil dv = list.get(i);
+        for (Doc.DVeil dv : veilList()) {
             Veil v = s.veil(dv);
-            boolean sel = dv.uid == s.veilSel, shows = v != null && v.existsAt(beat);
+            boolean sel = dv == selVeil(), shows = v != null && v.shownAt(beat);
             if (v == null || !sel && !shows) continue;
             Color c = !shows ? Gfx.INK3 : sel ? Gfx.GND : Gfx.INK2;
             float w = sel ? 2f : 1.5f;
             veilFrame(v);
             if (v.shape() == Veil.Shape.CIRCLE) {
-                g.circle(vcx, vcy, v.radius() * vks, w, c);
-                if (sel) dot(hx(v.radius(), 0f), hy(v.radius(), 0f));
+                float r = v.radiusAt(beat);
+                g.circle(vcx, vcy, r * vks, w, c);
+                if (sel) dot(hx(r, 0f), hy(r, 0f));
             } else {
                 for (int k = 0, n = v.pointCount(); k < n; k++) {
                     int j = (k + 1) % n;
-                    g.line(hx(v.pointX(k), v.pointY(k)), hy(v.pointX(k), v.pointY(k)), hx(v.pointX(j), v.pointY(j)),
-                        hy(v.pointX(j), v.pointY(j)), w, c);
+                    g.line(px(v, k), py(v, k), px(v, j), py(v, j), w, c);
                 }
                 for (int k = 0; sel && k < v.pointCount(); k++) {
-                    dot(hx(v.pointX(k), v.pointY(k)), hy(v.pointX(k), v.pointY(k)));
+                    float x = px(v, k), y = py(v, k);
+                    boolean on = Chan.points.contains(k);
+                    if (on) g.dashed(vcx, vcy, x, y, 1.4f, 5f, Chan.pointColor(k), 0.9f);
+                    dot(x, y, on ? 11f : 9f, on ? Chan.pointColor(k) : Gfx.GND);
+                    g.text(Integer.toString(k + 1), x, y, 11, on ? Gfx.BG : Gfx.INK1, 1);
                 }
             }
             if (sel) {
                 g.rect(vcx - 9f, vcy - 1f, 18f, 2f, Color.WHITE);
                 g.rect(vcx - 1f, vcy - 9f, 2f, 18f, Color.WHITE);
             }
-            g.text((insp.tab == Inspector.VEIL ? "漩涡" : "水帘") + (i + 1), vcx, vcy + 20f, 12, c, 1);
+            g.text(veils.name(dv), vcx, vcy + 20f, 12, c, 1);
         }
+    }
+
+    /** @return the screen x of point {@code k} of {@code v} (its frame set by {@link #veilFrame}) at the playhead. */
+    private float px(Veil v, int k) {
+        return hx(v.pointXAt(k, beat), v.pointYAt(k, beat));
+    }
+
+    private float py(Veil v, int k) {
+        return hy(v.pointXAt(k, beat), v.pointYAt(k, beat));
+    }
+
+    /** A point's number on its colour, dark around it. */
+    private void dot(float x, float y, float r, Color c) {
+        g.disc(x, y, r + 1.5f, Gfx.BG);
+        g.disc(x, y, r, c);
     }
 
     private void dot(float x, float y) {
@@ -2155,9 +2193,12 @@ final class EditorScreen implements CharterApp.View {
         Veil v = dv != null ? s.veil(dv) : null;
         if (v == null) return H_NONE;
         veilFrame(v);
-        if (v.shape() == Veil.Shape.CIRCLE) return near(hx(v.radius(), 0f), hy(v.radius(), 0f)) ? H_RADIUS : H_NONE;
+        if (v.shape() == Veil.Shape.CIRCLE) {
+            float r = v.radiusAt(beat);
+            return near(hx(r, 0f), hy(r, 0f)) ? H_RADIUS : H_NONE;
+        }
         for (int k = v.pointCount() - 1; k >= 0; k--) {
-            if (near(hx(v.pointX(k), v.pointY(k)), hy(v.pointX(k), v.pointY(k)))) return k;
+            if (near(px(v, k), py(v, k))) return k;
         }
         return H_NONE;
     }
@@ -2174,7 +2215,7 @@ final class EditorScreen implements CharterApp.View {
         for (int i = list.size() - 1; i >= 0; i--) {
             Doc.DVeil dv = list.get(i);
             Veil v = s.veil(dv);
-            if (v != null && v.existsAt(beat) && inVeil(dv, wx, wy)) return dv.uid;
+            if (v != null && v.shownAt(beat) && inVeil(dv, wx, wy)) return dv.uid;
         }
         return 0;
     }
@@ -2187,51 +2228,54 @@ final class EditorScreen implements CharterApp.View {
         float dx = (wx - Field.x(v.xAt(beat))) / k, dy = (wy - Field.y(v.yAt(beat))) / k;
         double a = Math.toRadians(v.rotationAt(beat));
         float c = (float) Math.cos(a), sn = (float) Math.sin(a);
-        return v.contains(dx * c + dy * sn, dy * c - dx * sn);
+        return v.contains(dx * c + dy * sn, dy * c - dx * sn, beat);
     }
 
-    /** A press on a handle of the selected veil or inside a veil selects it and starts a drag; false = neither. */
+    /**
+     * A press on a handle of the selected veil or inside a veil selects it and starts a drag (a point: its columns
+     * show, inside: the 原点's); false = neither.
+     */
     private boolean pressVeil(float rx, float ry) {
         int h = handleAt();
         int uid = h != H_NONE ? s.veilSel : veilAt(rx, ry);
         if (uid == 0) return false;
-        s.veilSel = uid;
         dVeil = s.doc.veilByUid(uid);
+        if (dVeil != selVeil()) veils.select(dVeil);
+        if (veilTool()) tool = T_SELECT;
         dHandle = h;
-        if (h >= 0 && 2 * h + 1 < dVeil.points.length) {
-            dPt0x = dVeil.points[2 * h];
-            dPt0y = dVeil.points[2 * h + 1];
-        }
+        if (h >= 0) veils.pick(h, false);
+        else if (h == H_NONE) veils.origin();
         drag = h != H_NONE ? D_VEIL_PT : D_VEIL;
         dPressRx = rx;
         dPressRy = ry;
+        dVx0 = veilNow(h >= 0 ? Chan.V_PT + 2 * h : Chan.V_X);
+        dVy0 = veilNow(h >= 0 ? Chan.V_PT + 2 * h + 1 : Chan.V_Y);
         dVx = 0f;
         dVy = 0f;
         return true;
     }
 
-    /** 水帘 / 漩涡 tool: a click off the others adds a round one centred there, from the playhead for 8 beats. */
-    private void placeVeil(float rx, float ry) {
-        s.mark();
-        Doc.DVeil v = new Doc.DVeil();
-        v.x = Math.round(Field.refX(rx));
-        v.y = Math.round(Field.refY(ry));
-        v.start = snap(beat);
-        v.end = v.start + 8f;
-        boolean veil = tool == T_VEIL;
-        (veil ? s.doc.veils : s.doc.curtains).add(v);
-        s.veilSel = v.uid;
-        insp.show(veil ? Inspector.VEIL : Inspector.CURTAIN);
-        s.changed(false);
+    /** @return channel {@code kind} of the dragged veil at the playhead. */
+    private float veilNow(int kind) {
+        return LineKeys.valueAt(Chan.list(s.doc, dVeil.uid, kind), Chan.base(s.doc, dVeil.uid, kind), kf.beat());
     }
 
-    /** Moves the dragged veil with the pointer in whole reference units, its x / y events too. */
+    /**
+     * Moves the dragged veil's 原点 with the pointer in whole reference units: its keyframe at the playhead once x or
+     * y has events, as the line's (Kelvin 2026-12-27).
+     */
     private void veilTo(float rx, float ry) {
         float dx = Math.round(Field.refX(rx) - Field.refX(dPressRx));
         float dy = Math.round(Field.refY(ry) - Field.refY(dPressRy));
+        veilPut(Chan.V_X, Chan.V_Y, dx, dy);
+    }
+
+    /** Sets a pair of channels to where they were at the press plus (dx, dy); one that has not moved is left alone. */
+    private void veilPut(int kx, int ky, float dx, float dy) {
         if (dx == dVx && dy == dVy) return;
         lazyMark();
-        dVeil.shift(dx - dVx, dy - dVy);
+        if (dx != dVx) veils.put(dVeil, kx, VeilPage.fit(kx, dVx0 + dx));
+        if (dy != dVy) veils.put(dVeil, ky, VeilPage.fit(ky, dVy0 + dy));
         dVx = dx;
         dVy = dy;
         s.changed(true);
@@ -2239,7 +2283,7 @@ final class EditorScreen implements CharterApp.View {
 
     /**
      * Drags a handle of the selected veil: the edge of a circle sizes it, a polygon's point moves alone with the
-     * pointer (whole units from the centre, turned with the veil; Kelvin 2026-12-26).
+     * pointer (whole units from the 原点, turned with the veil; Kelvin 2026-12-26).
      */
     private void handleTo(float rx, float ry) {
         Veil v = s.veil(dVeil);
@@ -2247,29 +2291,18 @@ final class EditorScreen implements CharterApp.View {
         float k = Field.shapeScale();
         if (dHandle == H_RADIUS) {
             float dx = (rx - Field.x(v.xAt(beat))) / k, dy = (ry - Field.y(v.yAt(beat))) / k;
-            float r = Math.max(Veil.MIN_SIZE, Math.min(Veil.MAX_SIZE, Math.round((float) Math.hypot(dx, dy))));
-            if (r == dVeil.radius) return;
+            float r = VeilPage.fit(Chan.V_RADIUS, Math.round((float) Math.hypot(dx, dy)));
+            if (r == veilNow(Chan.V_RADIUS)) return;
             lazyMark();
-            dVeil.radius = r;
-        } else {
-            if (2 * dHandle + 1 >= dVeil.points.length) return;
-            float dx = (rx - dPressRx) / k, dy = (ry - dPressRy) / k;
-            double a = Math.toRadians(v.rotationAt(beat));
-            float c = (float) Math.cos(a), sn = (float) Math.sin(a);
-            float mx = Math.round(dx * c + dy * sn), my = Math.round(dy * c - dx * sn);
-            if (mx == dVx && my == dVy) return;
-            lazyMark();
-            dVeil.points[2 * dHandle] = veilUnit(dPt0x + mx);
-            dVeil.points[2 * dHandle + 1] = veilUnit(dPt0y + my);
-            dVx = mx;
-            dVy = my;
+            veils.put(dVeil, Chan.V_RADIUS, r);
+            s.changed(true);
+            return;
         }
-        s.changed(true);
-    }
-
-    /** @return a polygon point's coordinate kept within the format's limit. */
-    private static float veilUnit(float v) {
-        return Math.max(-Veil.MAX_SIZE, Math.min(Veil.MAX_SIZE, v));
+        float dx = (rx - dPressRx) / k, dy = (ry - dPressRy) / k;
+        double a = Math.toRadians(v.rotationAt(beat));
+        float c = (float) Math.cos(a), sn = (float) Math.sin(a);
+        veilPut(Chan.V_PT + 2 * dHandle, Chan.V_PT + 2 * dHandle + 1, Math.round(dx * c + dy * sn),
+            Math.round(dy * c - dx * sn));
     }
 
     private boolean handleHit(Doc.DNote n, float rx, float ry) {
@@ -2341,7 +2374,9 @@ final class EditorScreen implements CharterApp.View {
         if (lineMode && pressLine()) return;
         if (veilPage() && pressVeil(rx, ry)) return;
         if (veilTool()) {
-            placeVeil(rx, ry);
+            boolean curtain = tool == T_CURTAIN;
+            tool = T_SELECT;
+            veils.make(curtain, Math.round(Field.refX(rx)), Math.round(Field.refY(ry)));
             return;
         }
         if (kf.press(rx, ry)) {
@@ -2667,8 +2702,14 @@ final class EditorScreen implements CharterApp.View {
         }
         if (evShown()) insp.evPanel(x, PY, NOTE_W, bottom - PY);
         else if (keyPage != 0) insp.keyPage(key, x, PY, NOTE_W, bottom - PY);
-        else notesArea.draw(x, PY, NOTE_W, bottom - PY);
-        if (insp.shown) return;                             // the inspector has the event area's place
+        else if (veils.fx != 0) {
+            if (!insp.veilFx(veils.sel(), veils.fx, x, PY, NOTE_W, bottom - PY)) veils.fx = 0;
+        } else notesArea.draw(x, PY, NOTE_W, bottom - PY);
+        if (insp.covers()) return;                          // the inspector has the event area's place
+        if (veils.on()) {
+            veils.draw(ex, PY, Gfx.W - 8f - ex, bottom - PY);
+            return;
+        }
         if (key != null) {                                  // one note: its settings over its own event columns
             if (eventAreas.isEmpty()) eventAreas.add(new EventArea(this));
             float kw = Gfx.W - 8f - ex;
@@ -2736,6 +2777,8 @@ final class EditorScreen implements CharterApp.View {
     String lineName(int code) {
         if (code == Chan.LINE_UP) return "天线";
         if (code == Chan.LINE_LOW) return "地线";
+        Doc.DVeil v = Chan.veil(s.doc, code);
+        if (v != null) return veils.name(v);
         Doc.DNote k = s.doc.byUid(code);
         if (k != null && !Chan.tide(k)) return k.nameZh() + " · 第 " + Im.fmt(k.judgement) + " 拍";
         if (!tideNos.containsKey(code)) {
@@ -2761,6 +2804,7 @@ final class EditorScreen implements CharterApp.View {
 
     /** Shows a line in the note and event areas alone, or (adding) beside the others, three at most. */
     void showLine(int code, boolean add) {
+        if (veils.on()) veils.leave();
         if (!add) {
             shown.clear();
             shown.add(code);
@@ -2785,6 +2829,12 @@ final class EditorScreen implements CharterApp.View {
         return (float) Math.ceil(end + 4.0);
     }
 
+    /** @return the beat the first keyframe of line {@code code} holds to: a 水帘 or 漩涡's to where it disappears. */
+    float holdEnd(int code) {
+        Doc.DVeil v = Chan.veil(s.doc, code);
+        return v != null ? veils.hold(v) : endBeat();
+    }
+
     /** @return the line of the event group last clicked: K and 调线 act on it when no note is selected. */
     private int evLineCode() {
         return evCode > 0 && !Chan.tide(s.doc.byUid(evCode)) ? Chan.LINE_LOW : evCode;
@@ -2792,6 +2842,7 @@ final class EditorScreen implements CharterApp.View {
 
     /** @return true when K would remove a keyframe at the playhead (of the selection, else of the line). */
     boolean keyHere() {
+        if (veils.sel() != null) return veils.keyed();
         if (!s.sel.isEmpty()) return kf.atKey();
         int c = evLineCode();
         if (c > 0) return false;
@@ -2800,9 +2851,14 @@ final class EditorScreen implements CharterApp.View {
 
     /**
      * K: the selected notes' keyframe at the playhead (as before); with nothing selected, the keyframe of the line
-     * the event area shows (Kelvin 2026-12-10, feedback 「上下线平移也可以加个关键帧」), a 浪花 being selected for its own.
+     * the event area shows (Kelvin 2026-12-10, feedback 「上下线平移也可以加个关键帧」), a 浪花 being selected for its own;
+     * on the 水帘 / 漩涡 page the columns shown there.
      */
     void keyframe() {
+        if (veils.sel() != null) {
+            veils.key();
+            return;
+        }
         if (!s.sel.isEmpty()) {
             kf.toggle();
             return;
@@ -4014,20 +4070,24 @@ final class EditorScreen implements CharterApp.View {
         int[] two = {Chan.LINE_UP, Chan.LINE_LOW};
         for (int i = 0; i < 2; i++) {
             if (im.button(new Im.Pair("ep-line", i), x + i * (bw + 6f), y, bw, bh, lineName(two[i]),
-                shown.contains(two[i]) ? Im.ON : Im.NORMAL, 17)) showLine(two[i], false);
+                !veils.on() && shown.contains(two[i]) ? Im.ON : Im.NORMAL, 17)) showLine(two[i], false);
         }
         boolean tide = false;
-        for (int c : shown) tide |= c > 0;
+        for (int c : shown) tide |= c > 0 && !veils.on();
         if (im.button("ep-tides", x + 2f * (bw + 6f), y, bw + 30f, bh, tide ? lineName(shown.iterator().next())
-            : "浪花…", tide || epList ? Im.ON : Im.NORMAL, 17)) epList = !epList;
+            : "列表…", tide || epList ? Im.ON : Im.NORMAL, 17)) epList = !epList;
+        if (veils.on()) veils.row(x + 3f * (bw + 6f) + 30f, y, x + w, bh);
         float ay = y + bh + 6f, ah = h - bh - 6f;
         vTop = ay + 52f;
         vBot = ay + ah - 4f;
         vPlay = vBot - 56f;
         if (epList) {
-            int was = shown.hashCode();
+            int was = shown.hashCode(), veil = s.veilSel;
+            boolean page = veils.on();
             lines.draw(x, ay, w, ah);
-            if (shown.hashCode() != was) epList = false;
+            if (shown.hashCode() != was || s.veilSel != veil || veils.on() != page) epList = false;
+        } else if (veils.on()) {
+            veils.pane(x, ay, w, ah);
         } else if (!lineMode) {
             // the desktop's note area, finger-sized; 判定线 on the rail swaps in the line's events (Kelvin 2026-12-19
             // 「平常右侧不要显示判定线事件了，显示那个电脑的按键的那个版面」)
@@ -4043,14 +4103,16 @@ final class EditorScreen implements CharterApp.View {
             if (eventAreas.isEmpty()) eventAreas.add(new EventArea(this));
             eventAreas.get(0).draw(c, x, ay, w, ah);
         }
-        if (pop || key != null) {
+        boolean veil = veils.windowed();
+        if (pop || key != null || veil) {
             im.unblock();
             // the press that opened it is not also a press on what it shows under the finger
             if (!popShown) im.block(0f, 0f, Gfx.W, Gfx.H);
-            popup(key, pop);
+            if (veils.on()) veils.windows();
+            else popup(key, pop);
             if (!popShown) im.unblock();
         }
-        popShown = pop || key != null;
+        popShown = pop || key != null || veil;
         if (multiPop()) {
             im.unblock();
             if (!mpShown) im.block(0f, 0f, Gfx.W, Gfx.H);
@@ -4112,13 +4174,14 @@ final class EditorScreen implements CharterApp.View {
     /** A phone's 添加事件 is on: a drag in an event column is Ctrl + drag. */
 
     /** The phone's window over the panel (and a little of the preview): its place. */
-    private float popX() {                          // on the left, over some of the preview, or where it was dragged
+    float popX() {                          // on the left, over some of the preview, or where it was dragged
         float x0 = RAIL_W + 8f;
         return Math.max(x0, Math.min(x0 + popOff, Gfx.W - 12f - popW()));
     }
 
     /** The phone's windows are square (Kelvin 2026-12-19 「事件界面…太宽了」「按键信息编辑界面也太宽了，收窄」). */
     private float popW() {
+        if (veils.windowed()) return veils.windowW();
         if (keyNote() == null) return POP_H;         // an event's numbers, or the 多选 window
         float w = POP_H;                            // the key's settings, then its page or column, then an event
         if (keyPage != 0) return w + 8f + POP_H;
@@ -4129,11 +4192,12 @@ final class EditorScreen implements CharterApp.View {
     /** One event type's column on a phone: 2.2 cm (Kelvin 2026-12-19 「一列宽2.2cm的事件栏，不是正方形」). */
     private static final float COL_W = 240f;
 
-    private static final float POP_Y = BAR_H + 6f, POP_H = AB_Y - 6f - POP_Y;
+    static final float POP_Y = BAR_H + 6f, POP_H = AB_Y - 6f - POP_Y;
 
     /** @return true while the phone shows {@link #popup}: what is under it gets no taps. */
     private boolean popOpen() {
-        return TAB && insp.tab == Inspector.EVENT && evKind != Chan.VJ && (keyNote() != null || evShown());
+        return TAB && (veils.windowed()
+            || insp.tab == Inspector.EVENT && evKind != Chan.VJ && (keyNote() != null || evShown()));
     }
 
     /** A key's event types, in the order its head's buttons show them (Kelvin 2026-12-19, as on a phone). */
@@ -4185,10 +4249,7 @@ final class EditorScreen implements CharterApp.View {
      * a tap on one showing that type's column alone.
      */
     private void popup(Doc.DNote key, boolean ev) {
-        if (im.down && POPMOVE.equals(im.active)) {         // a finger on a title moves the windows sideways
-            popOff = popX() - RAIL_W - 8f + im.mx - popGrab;
-            popGrab = im.mx;
-        }
+        popFollow();
         if (keyPage != 0) keyKind = -1;
         float px = popX(), py = POP_Y, ph = POP_H, x0 = px, all = popW();
         if (key != null) {                          // the key's settings, a button per event type under them
@@ -4216,10 +4277,10 @@ final class EditorScreen implements CharterApp.View {
                 boolean on = kind ? keyKind == k && keyPage == 0 : keyPage == k;
                 Object id = new Im.Pair(kind ? "key-kind" : "key-fx", k);
                 if (im.button(id, bx, by, bw, 30f, name, on ? Im.ON : Im.NORMAL, 13)) {
-                    closeEv();
+                    otherColumns();
                     keyPage = kind || on ? 0 : k;
                     keyKind = kind && !on ? k : -1;
-                    if (keyKind >= 0) {
+                    if (keyKind >= 0 && !picking()) {
                         evCode = key.uid;
                         evKind = k == Chan.ROT && key.inLane() && key.orbit ? Chan.ORBA : k;
                         evIdx = -1;
@@ -4283,14 +4344,25 @@ final class EditorScreen implements CharterApp.View {
             insp.evPlain = false;
             im.unzoom();
         }
-        if (im.pressed && !im.rightPressed && im.active == null && im.hover(x0, py, all, 44f)) {
-            im.active = POPMOVE;
-            popGrab = im.mx;
-        }
+        popHold(x0, all);
+    }
+
+    /** A finger on a window's title moves the phone's windows sideways. */
+    void popFollow() {
+        if (!im.down || !POPMOVE.equals(im.active)) return;
+        popOff = popX() - RAIL_W - 8f + im.mx - popGrab;
+        popGrab = im.mx;
+    }
+
+    /** A press left over on the titles of the windows, {@code w} wide together from x, starts {@link #popFollow}. */
+    void popHold(float x, float w) {
+        if (!im.pressed || im.rightPressed || im.active != null || !im.hover(x, POP_Y, w, 44f)) return;
+        im.active = POPMOVE;
+        popGrab = im.mx;
     }
 
     /** One of the phone's windows at x, {@code w} wide, its content magnified {@code z}: @return its width inside. */
-    private float popBox(float x, float w, float z) {
+    float popBox(float x, float w, float z) {
         g.rrect(x - 6f, POP_Y - 4f, w + 12f, POP_H + 10f, 10f, Gfx.BG, 0.55f);
         g.box(x, POP_Y, w, POP_H, 8f, Gfx.BAR, Gfx.SEL_LINE);
         im.zoom(x, POP_Y, z);
@@ -4304,7 +4376,7 @@ final class EditorScreen implements CharterApp.View {
     private int keyKind = -1;
     private boolean epList;
     /** A phone magnifies a selected key's settings and events this much. */
-    private static final float KEY_ZOOM = 1.5f;
+    static final float KEY_ZOOM = 1.5f;
 
     /** How long 一格 has been held, and whether holding it already stepped (so letting go adds none). */
     private float stepHeld;
@@ -4330,11 +4402,11 @@ final class EditorScreen implements CharterApp.View {
         if (im.button("t-copy", x, y, w, h, "复制", Im.NORMAL, 18)) copy(false);
         if (im.button("t-paste", x + d, y, w, h, "粘贴", Im.NORMAL, 18)) paste();
         if (im.button("t-del", x + 2f * d, y, w, h, "删除", Im.DANGER, 18)) {
-            if (veilTab() && s.veilSel != 0) deleteVeil();
+            if (veils.sel() != null && !clips.active()) deleteVeil();
             else deletePicked();
         }
         // grey with nothing picked / nothing copied (Kelvin 2026-12-19 「复制粘贴删除也一样」)
-        boolean veil = veilTab() && s.veilSel != 0;
+        boolean veil = veils.sel() != null;
         boolean evs = clips.active();
         if (s.sel.isEmpty() && !evs) g.rrect(x, y, w, h, 6f, Gfx.BAR, 0.65f);
         if (EventClip.last ? EventClip.empty() : clipboard.isEmpty()) g.rrect(x + d, y, w, h, 6f, Gfx.BAR, 0.65f);

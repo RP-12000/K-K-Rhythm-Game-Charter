@@ -40,8 +40,19 @@ final class FxEvents {
             b = new FxEvents();
             ALL.put(segs, b);
         }
-        b.sync(n, which, segs);
+        b.sync(n.judgement, n.judgement - 2f, which, segs);
         return b.evs;
+    }
+
+    /** The same for a 水帘 or 漩涡's 故障 / 扭曲; a segment without a start or end shows from and to where it does. */
+    @SuppressWarnings("unchecked")
+    static List<Doc.Ev> list(Doc.DVeil v, int which) {
+        List<Object> segs = (List<Object>) (List<?>) (which == GLITCH ? v.glitches : v.distortions);
+        if (v.fx[which] == null) v.fx[which] = new FxEvents();
+        float[] t = v.shown();
+        float a = Float.isInfinite(t[0]) ? 0f : t[0], z = Float.isInfinite(t[1]) ? a + 8f : t[1];
+        v.fx[which].sync(z, a, which, segs);
+        return v.fx[which].evs;
     }
 
     /** @return the strength a new segment of kind {@code which} starts with. */
@@ -50,7 +61,7 @@ final class FxEvents {
             : NoteDistortion.DEFAULT_INTENSITY;
     }
 
-    private void sync(Doc.DNote n, int which, List<Object> segs) {
+    private void sync(float openEnd, float openStart, int which, List<Object> segs) {
         boolean evSide = evs.size() != evRefs.size();
         for (int i = 0; !evSide && i < evs.size(); i++) {
             evSide = evs.get(i) != evRefs.get(i) || !same(evs.get(i), snap.get(i));
@@ -77,7 +88,7 @@ final class FxEvents {
             if (!keep) evs.clear();
             for (int i = 0; i < segs.size(); i++) {
                 Doc.Ev e = keep ? evs.get(i) : new Doc.Ev(0f, 0f, 0f, 0f, 1f);
-                read(n, segs.get(i), e);
+                read(openEnd, openStart, segs.get(i), e);
                 if (!keep) evs.add(e);
             }
         }
@@ -93,7 +104,7 @@ final class FxEvents {
         return e.start == s[0] && e.end == s[1] && e.from == s[2] && e.to == s[3] && e.exp == s[4];
     }
 
-    private static void read(Doc.DNote n, Object seg, Doc.Ev e) {
+    private static void read(float openEnd, float openStart, Object seg, Doc.Ev e) {
         float from, to;
         e.exp = 1f;
         if (seg instanceof Doc.DTrail) {
@@ -116,8 +127,8 @@ final class FxEvents {
             e.to = Float.isNaN(x.intensityEnd) ? x.intensity : x.intensityEnd;
             e.exp = x.exponent;
         }
-        e.end = Float.isNaN(to) ? Math.max(n.judgement, Float.isNaN(from) ? n.judgement : from) : to;
-        e.start = Float.isNaN(from) ? Math.min(e.end, n.judgement - 2f) : from;
+        e.end = Float.isNaN(to) ? Math.max(openEnd, Float.isNaN(from) ? openEnd : from) : to;
+        e.start = Float.isNaN(from) ? Math.min(e.end, openStart) : from;
     }
 
     private static void write(Doc.Ev e, Object seg) {

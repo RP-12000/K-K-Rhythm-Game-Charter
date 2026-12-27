@@ -48,6 +48,8 @@ final class EventArea {
     private Doc.Ev gEv;
     private float gBeat, gS, gE;
     private boolean gMarked;
+    /** The stretch being dragged adds to the picked events. */
+    private boolean gAdd;
     private long lastClick;
     private float lastX, lastY;
     /** This frame's line (a {@link Chan} line code), columns and their geometry. */
@@ -119,7 +121,10 @@ final class EventArea {
             g.text(Chan.name(kinds[i]), colX(i) + colW * 0.5f, y + (ph ? 42f : 40f) + head, ph ? 15 : 11,
                 Chan.color(kinds[i]), 1);
         }
-        float top = ed.vTop + head, bot = ed.vBot;
+        Doc.DVeil veil = Chan.veil(d, code);
+        float vals = veil == null ? 0f : ph ? 38f : 24f;        // each column's value at the playhead, to type in
+        float top = ed.vTop + head + vals, bot = ed.vBot;
+        if (veil != null) values(top - vals - (ph ? 2f : 4f), vals - 2f);
         im.pushClip(x, top, w, bot - top);
         hotEv = null;
         hotKind = -1;
@@ -145,6 +150,7 @@ final class EventArea {
             blocks(k, list, null, 0f, cx, r[0], r[1], top, bot, inCol);
             if (code > 0 && Chan.oneLane(d.byUid(code), k)) oneLane(d.byUid(code), cx, top);
         }
+        if (veil != null) times(veil, x + 6f, x + w - 6f, top, bot);
         Doc.DNote key = code > 0 ? d.byUid(code) : null;
         if (key != null && !Chan.tide(key)) {   // a key: its judgement divides, after it hatched (Kelvin 2026-12-19)
             float jy = ed.vy(key.judgement), x0 = x + 6f, x1 = x + w - 6f;
@@ -166,9 +172,46 @@ final class EventArea {
         float py = ed.vPlay;
         g.line(x + 2f, py, x + w - 2f, py, 1.6f, Gfx.INK1);
         im.popClip();
-        if (kinds.length == 0) g.text("这个音符已经不在了", x + w * 0.5f, top + 40f, 12, Gfx.INK3, 1);
+        if (kinds.length == 0) g.text("这个已经不在了", x + w * 0.5f, top + 40f, 12, Gfx.INK3, 1);
         input(x, top, w, bot - top);
         if (hotEv != null && grab == G_NONE) tip(hotEv, hotKind);
+    }
+
+    /** A 水帘 or 漩涡's values at the playhead over their columns: a typed one is its value on that beat. */
+    private void values(float y, float h) {
+        Doc d = ed.s.doc;
+        for (int i = 0; i < kinds.length; i++) {
+            int k = kinds[i];
+            List<Doc.Ev> list = Chan.list(d, code, k);
+            if (list == null) continue;
+            float now = LineKeys.valueAt(list, Chan.base(d, code, k), ed.kf.beat());
+            float shown = Math.round(now * Chan.scale(k) * 100f) / 100f;
+            float v = ed.im.num(new Im.Pair("ea-val", k), colX(i), y, colW, h, shown, Chan.unit(k));
+            if (!Float.isNaN(v) && v != shown) ed.veils.type(k, ed.insp.fit(k, v / Chan.scale(k)));
+        }
+    }
+
+    /**
+     * When a 水帘 or 漩涡 is on screen: dimmed before its first event and after its last (Kelvin 2026-12-27), and on a
+     * 漩涡 生效 and 失效, between which it blocks fingers.
+     */
+    private void times(Doc.DVeil v, float x0, float x1, float top, float bot) {
+        Gfx g = ed.g;
+        float[] t = v.shown();
+        float yz = Float.isInfinite(t[1]) ? -1e6f : ed.vy(t[1]), ya = Float.isInfinite(t[0]) ? 1e6f : ed.vy(t[0]);
+        if (yz > top) g.rect(x0, top, x1 - x0, Math.min(yz, bot) - top, Gfx.BG, 0.6f);
+        if (ya < bot) g.rect(x0, Math.max(ya, top), x1 - x0, bot - Math.max(ya, top), Gfx.BG, 0.6f);
+        mark(x0, x1, yz, top, bot, "消失", Gfx.INK2, -8f, 2);
+        mark(x0, x1, ya, top, bot, "出现", Gfx.INK2, 9f, 2);
+        if (v.curtain) return;
+        if (!Float.isNaN(v.end)) mark(x0, x1, ed.vy(v.end), top, bot, "失效", Gfx.MINE, 9f, 0);
+        if (!Float.isNaN(v.start)) mark(x0, x1, ed.vy(v.start), top, bot, "生效", Gfx.MINE, -8f, 0);
+    }
+
+    private void mark(float x0, float x1, float y, float top, float bot, String name, Color c, float dy, int align) {
+        if (y < top || y > bot) return;
+        ed.g.dashed(x0, y, x1, y, 1.4f, 5f, c, 0.9f);
+        ed.g.text(name, align == 2 ? x1 - 3f : x0 + 28f, y + dy, Gfx.PHONE ? 13 : 10, c, align);
     }
 
     /**
@@ -398,6 +441,7 @@ final class EventArea {
             lastY = im.my;
             int col = column(im.mx);
             boolean add = adding();
+            gAdd = add;
             java.util.ArrayList<EventClip.Mark> was = add && hotEv != null ? ed.clips.picked() : null;
             if (hotEv != null) {
                 if (hotLane != Chan.lane) {                       // a dot of another track: act on that one
@@ -424,11 +468,13 @@ final class EventArea {
                 gCol = col;
                 gKind = kinds[col];
                 gS = ed.snap(ed.vBeat(im.my));
-            } else if (twice && col >= 0) {
+            } else if (twice && col >= 0 && !ed.picking()) {
                 add(kinds[col], ed.snap(ed.vBeat(im.my)));
             } else {
-                ed.evCode = code;                       // K and 调线 act on this line now
-                ed.pickEv(-1);
+                if (!ed.picking()) {                    // 多选 keeps its events while a finger moves the time
+                    ed.evCode = code;                   // K and 调线 act on this line now
+                    ed.pickEv(-1);
+                }
                 // a finger has no wheel: dragging the empty part moves the time; resting on it 0.5 s first draws a
                 // new event as Ctrl + drag does (Kelvin 2026-12-19 「长按空白位置0.5秒开始拖动」)
                 if (Gfx.PHONE && col >= 0) {
@@ -458,7 +504,7 @@ final class EventArea {
             // them pressed a moment ago is not picked or dragged
             if (grab != G_NONE) {
                 if (gMarked) s.changed(false);
-                if (TimeUtils.millis() - lastClick < 500) {
+                if (TimeUtils.millis() - lastClick < 500 && !ed.picking()) {
                     ed.evCode = wasCode;
                     ed.evKind = wasKind;
                     ed.pickEv(wasIdx);
@@ -642,7 +688,8 @@ final class EventArea {
     /**
      * Ctrl + drag over a column (Kelvin 2026-12-11 「ctrl+点击+移动鼠标可以选中一片区域，如果这片区域是空白就创造一个新的
      * 事件并打开这个事件窗口」): the events in beats {@code b0} … {@code b1} are picked; with none there, a new event
-     * holding the value at {@code b0} fills it. Either way the event editor opens.
+     * holding the value at {@code b0} fills it. Either way the event editor opens. Events picked before stay picked, of
+     * whatever column (Kelvin 2026-12-27 「不能一边多选角度一边多选位置」), and with 多选 on nothing new is made.
      */
     void range(int kind, float b0, float b1) {
         Session s = ed.s;
@@ -656,6 +703,17 @@ final class EventArea {
                 if (lo < 0) lo = i;
                 hi = i;
             }
+        }
+        java.util.ArrayList<EventClip.Mark> was = before();
+        if (!was.isEmpty() && lo >= 0) {
+            java.util.ArrayList<EventClip.Mark> more = new java.util.ArrayList<>();
+            for (int i = lo; i <= hi; i++) more.add(new EventClip.Mark(code, kind, Chan.lane, list.get(i)));
+            ed.clips.add(was, more);
+            return;
+        }
+        if (!was.isEmpty() && ed.picking()) {
+            ed.im.toast("这一段没有事件");
+            return;
         }
         ed.evCode = code;
         ed.evKind = kind;
@@ -676,7 +734,15 @@ final class EventArea {
         ed.openEv();
     }
 
-    /** Ctrl + drag over several columns: every event of columns {@code c0} … {@code c1} in those beats is picked. */
+    /** @return the events a dragged stretch adds to: the picked ones, none when it starts anew. */
+    private java.util.ArrayList<EventClip.Mark> before() {
+        return gAdd && ed.clips.active() ? ed.clips.picked() : new java.util.ArrayList<>();
+    }
+
+    /**
+     * Ctrl + drag over several columns: every event of columns {@code c0} … {@code c1} in those beats is picked, beside
+     * those picked before.
+     */
     void box(int c0, int c1, float b0, float b1) {
         java.util.ArrayList<EventClip.Mark> all = new java.util.ArrayList<>();
         for (int i = c0; i <= c1; i++) {
@@ -687,7 +753,7 @@ final class EventArea {
             }
         }
         if (all.isEmpty()) ed.im.toast("框住的几列里这一段没有事件");
-        else ed.clips.set(all);
+        else ed.clips.add(before(), all);
     }
 
     /** @return true when {@code e} is at least partly in beats {@code b0} … {@code b1}. */
@@ -703,7 +769,7 @@ final class EventArea {
         List<Doc.Ev> list = Chan.list(d, code, kind);
         if (list == null) return;
         if (Chan.lineKeys(kind)) {
-            LineKeys.key(list, Chan.base(d, code, kind), b, ed.endBeat());
+            LineKeys.key(list, Chan.base(d, code, kind), b, ed.holdEnd(code));
         } else {
             Doc.DNote n = d.byUid(code);
             if (kind == Chan.POS && n.move.isEmpty()) n.approach(Note.DEFAULT_APPROACH_BEATS, Doc.SPAWN, 1f);

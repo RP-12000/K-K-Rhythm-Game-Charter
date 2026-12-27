@@ -16,16 +16,20 @@ import java.util.Map;
  * whatever is imported, so those are refused here with the reason.
  */
 final class GameSync {
-    /** The charts with notes that the game of {@link CharterApp#GAME_VERSION} brings itself, by song folder. */
+    /**
+     * The charts with notes that the package of the game of {@link CharterApp#GAME_VERSION} brings itself, by song
+     * folder: every Deep and Abyss but 氷点 Deep (Kelvin 2026-12-27). Same as {@code packagedCharts} in the game's
+     * build.gradle.
+     */
     private static final Map<String, String> GAME_CHARTS = new HashMap<>();
 
     static {
-        GAME_CHARTS.put("Confusion", "Shallow Deep Abyss");
+        GAME_CHARTS.put("Confusion", "Deep Abyss");
         GAME_CHARTS.put("Dash from my eyes", "Deep Abyss");
-        GAME_CHARTS.put("Devouring Loop", "Shallow Deep Abyss");
+        GAME_CHARTS.put("Devouring Loop", "Deep Abyss");
         GAME_CHARTS.put("𝕄𝕖𝕞𝕠𝕣𝕚𝕒 ℙ𝕝ū𝕧𝕚æ short ver", "Deep Abyss");
         GAME_CHARTS.put("My Soul", "Deep Abyss");
-        GAME_CHARTS.put("氷点", "Shallow Medium Deep Abyss");
+        GAME_CHARTS.put("氷点", "Abyss");
     }
 
     private final CharterApp app;

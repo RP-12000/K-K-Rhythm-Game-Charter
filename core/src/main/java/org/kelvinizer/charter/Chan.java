@@ -1,6 +1,7 @@
 package org.kelvinizer.charter;
 
 import com.badlogic.gdx.graphics.Color;
+import org.kelvinizer.elements.NoteDistortion;
 import org.kelvinizer.elements.NoteType;
 
 import java.util.ArrayList;
@@ -16,10 +17,15 @@ import java.util.List;
  * 50%应该是也在屏幕中间」；文件里照旧往上为正）。数值显示成屏幕的百分比（反馈：
  * 「1正好是整个屏幕的长度」「可以把数值改为100」），文件里照旧存参考单位。
  *
+ * 水帘和漩涡（Kelvin 2026-12-27：「仿照母线/不同的分轨判定线那种类型，有一个原点+每个顶点相对于原点的坐标，每次最多只能显示两个
+ * 顶点」）：线码就是它的 uid，通道从 {@link #VEIL} 起；{@link #points} 是正在看的顶点，空着 = 原点。
+ *
  * <p>The lines the note and event areas show (天线, 地线 or a 浪花 by uid) and their event channels. The lanes ticked in
  * the event area's row ({@link #view}) each draw their track in the 高度 column; K and 调线 act on {@link #lane}
  * (the shared line, or the lane last ticked or clicked), on a lane as how far its own stretch is from the shared line, shown positive
  * towards the middle of the screen on both lines (the file keeps up positive).
+ * A 水帘 or 漩涡 is a line too, by its uid, with channels of its own from {@link #VEIL} on: its 原点's, or x and y of
+ * the one or two {@link #points} looked at.
  * Heights show as a percentage of the 1200-high screen and x as one of its 1920 width; the file keeps reference units.
  */
 final class Chan {
@@ -43,6 +49,20 @@ final class Chan {
     /** A ticked lane's track colour, by the lane's place among the chart's lanes. */
     private static final Color[] LANE_INK = {Gfx.c(0xFF8A65), Gfx.c(0xFFCA28), Gfx.c(0xC6FF00), Gfx.c(0x69F0AE),
         Gfx.c(0xB388FF), Gfx.c(0xFF80AB), Gfx.c(0xFFAB40), Gfx.c(0xEA80FC)};
+    /**
+     * A 水帘 or 漩涡's channels: its centre, a circle's radius, 透明, 故障, 扭曲, 角度 (a polygon) and 模糊 (a 水帘); from
+     * {@link #V_PT} on x and y of each point about the centre.
+     */
+    static final int VEIL = 100, V_X = 100, V_Y = 101, V_RADIUS = 102, V_ALPHA = 103, V_GLITCH = 104, V_DIST = 105,
+        V_ROT = 106, V_BLUR = 107, V_PT = 110;
+    /** The polygon's points (from 0) whose columns show, in the order picked, two at most; empty = the 原点's. */
+    static final ArrayList<Integer> points = new ArrayList<>();
+    /** 角度 and 模糊 columns switched on or off by hand; left alone they show when they have events. */
+    static Boolean rotShown, blurShown;
+    /** A circle's columns, lit ones in the order lit: three at most, as a key's (Kelvin 2026-12-27). */
+    static final ArrayList<Integer> circle = new ArrayList<>(java.util.Arrays.asList(V_X, V_Y, V_RADIUS));
+    /** The most of a circle's columns side by side. */
+    private static final int CIRCLE_MAX = 3;
     private static final int[] UPPER = {UP, ROT_UP, ALPHA}, LOWER = {LOW, ROT_LOW, ALPHA},
         UPPER_LANE = {LIFT_UP, ROT_UP, ALPHA}, LOWER_LANE = {LIFT_LOW, ROT_LOW, ALPHA},
         TIDE = {POS, OFF, ROT, NALPHA}, NONE = {}, TIDE_H = {POS, OFF, ROT, NALPHA, HEIGHT};
@@ -66,6 +86,8 @@ final class Chan {
     static int[] kinds(Doc d, int code) {
         if (code == LINE_UP) return lane(d) != null ? UPPER_LANE : UPPER;
         if (code == LINE_LOW) return lane(d) != null ? LOWER_LANE : LOWER;
+        Doc.DVeil v = veil(d, code);
+        if (v != null) return veilKinds(v);
         Doc.DNote t = d.byUid(code);
         if (t == null) return NONE;
         int[] k = t.sustained() ? TIDE_H : TIDE;
@@ -73,6 +95,85 @@ final class Chan {
         int[] all = java.util.Arrays.copyOf(k, k.length + SHAPE.length);
         System.arraycopy(SHAPE, 0, all, k.length, SHAPE.length);
         return all;
+    }
+
+    /** @return the 水帘 or 漩涡 line {@code code} stands for, else null. */
+    static Doc.DVeil veil(Doc d, int code) {
+        return code > 0 ? d.veilByUid(code) : null;
+    }
+
+    /** @return true for a channel of a 水帘 or 漩涡. */
+    static boolean ofVeil(int kind) {
+        return kind >= VEIL;
+    }
+
+    /** @return the channels {@code v} can have besides its points', in the order shown. */
+    static int[] veilAll(Doc.DVeil v) {
+        if (v.polygon) {
+            return v.curtain ? new int[]{V_X, V_Y, V_ALPHA, V_GLITCH, V_DIST, V_ROT, V_BLUR}
+                : new int[]{V_X, V_Y, V_ALPHA, V_GLITCH, V_DIST, V_ROT};
+        }
+        return v.curtain ? new int[]{V_X, V_Y, V_RADIUS, V_ALPHA, V_GLITCH, V_DIST, V_BLUR}
+            : new int[]{V_X, V_Y, V_RADIUS, V_ALPHA, V_GLITCH, V_DIST};
+    }
+
+    /** @return true when {@code v}'s channel {@code kind} has a column now (no point being looked at). */
+    static boolean lit(Doc.DVeil v, int kind) {
+        if (!v.polygon) return circle.contains(kind);
+        if (kind == V_ROT) return rotShown != null ? rotShown : !v.rotEv.isEmpty();
+        return kind != V_BLUR || (blurShown != null ? blurShown : !v.blurEv.isEmpty());
+    }
+
+    private static int[] veilKinds(Doc.DVeil v) {
+        points.removeIf(i -> !v.polygon || i >= v.pointCount());
+        int[] out = new int[8];
+        int c = 0;
+        if (!points.isEmpty()) {
+            ArrayList<Integer> order = new ArrayList<>(points);
+            order.sort(Integer::compare);
+            for (int i : order) {
+                out[c++] = V_PT + 2 * i;
+                out[c++] = V_PT + 2 * i + 1;
+            }
+        } else {
+            for (int k : veilAll(v)) if (lit(v, k)) out[c++] = k;
+        }
+        return java.util.Arrays.copyOf(out, c);
+    }
+
+    /** Another 水帘 or 漩涡 is picked: its 原点 first, 角度 and 模糊 as its events have it. */
+    static void veilReset() {
+        points.clear();
+        rotShown = blurShown = null;
+    }
+
+    /** Looks at point {@code i} too (the older of two goes), or with {@code toggle} no longer when it already is. */
+    static void point(int i, boolean toggle) {
+        if (points.contains(i)) {
+            if (toggle) points.remove(Integer.valueOf(i));
+            return;
+        }
+        if (points.size() >= 2) points.remove(0);
+        points.add(i);
+    }
+
+    /** A press on a column's button of {@code v}: a circle's three at most, the oldest goes, one stays. */
+    static void light(Doc.DVeil v, int kind) {
+        boolean on = lit(v, kind);
+        if (v.polygon) {
+            if (kind == V_ROT) rotShown = !on;
+            else if (kind == V_BLUR) blurShown = !on;
+        } else if (!on) {
+            if (circle.size() >= CIRCLE_MAX) circle.remove(0);
+            circle.add(kind);
+        } else if (circle.size() > 1) {
+            circle.remove(Integer.valueOf(kind));
+        }
+    }
+
+    /** @return point {@code i}'s colour, in its columns and in the preview. */
+    static Color pointColor(int i) {
+        return LANE_INK[i % LANE_INK.length];
     }
 
     /** @return the picked lane ({@link #lane}) when the chart has it, else null (the shared line). */
@@ -108,14 +209,23 @@ final class Chan {
         return kind == LIFT_UP || kind == LIFT_LOW;
     }
 
-    /** @return true for the field's channels (lines, camera, scale, 垂判), false for a 浪花's. */
+    /** @return true for the channels that are not a note's: the field's (lines, camera, scale, 垂判) and a 水帘's. */
     static boolean field(int kind) {
-        return kind < POS;
+        return kind < POS || ofVeil(kind);
     }
 
     /** @return the column's short name. */
     static String name(int kind) {
+        if (kind >= V_PT) return (kind - V_PT) / 2 + 1 + ((kind - V_PT) % 2 == 0 ? " · x" : " · y");
         switch (kind) {
+            case V_X: return "位置 x";
+            case V_Y: return "位置 y";
+            case V_RADIUS: return "半径";
+            case V_ALPHA: return "透明";
+            case V_GLITCH: return "故障";
+            case V_DIST: return "扭曲";
+            case V_ROT: return "角度";
+            case V_BLUR: return "模糊";
             case UP: case LOW: case LIFT_UP: case LIFT_LOW: return "高度";
             case ROT_UP: case ROT_LOW: return "倾斜";
             case ROT: return "角度";
@@ -137,7 +247,18 @@ final class Chan {
 
     /** @return the channel's name in the event card. */
     static String longName(int kind) {
+        if (kind >= V_PT) {
+            return "顶点 " + ((kind - V_PT) / 2 + 1) + ((kind - V_PT) % 2 == 0 ? " 离原点（往右为正）" : " 离原点（往上为正）");
+        }
         switch (kind) {
+            case V_X: return "位置 x（屏幕左边 = 0）";
+            case V_Y: return "位置 y（屏幕底边 = 0）";
+            case V_RADIUS: return "半径（按屏幕宽度）";
+            case V_ALPHA: return "透明度";
+            case V_GLITCH: return "故障强度";
+            case V_DIST: return "扭曲强度（没有事件时 100%）";
+            case V_ROT: return "角度（度，逆时针）";
+            case V_BLUR: return "模糊程度（0 到 64）";
             case UP: case LOW: return "高度";
             case ROT_UP: case ROT_LOW: return "倾斜（度，逆时针）";
             case ALPHA: return "判定线透明度（两条线一起）";
@@ -162,7 +283,12 @@ final class Chan {
 
     /** @return the column colour. */
     static Color color(int kind) {
+        if (kind >= V_PT) return pointColor((kind - V_PT) / 2);
         switch (kind) {
+            case V_ALPHA: return Gfx.INK2;
+            case V_GLITCH: case V_DIST: return Gfx.FX;
+            case V_ROT: return Gfx.SYNC;
+            case V_BLUR: return Gfx.SKY;
             case UP: case LIFT_UP: return Gfx.SKY;
             case LOW: case LIFT_LOW: return Gfx.GND;
             case ROT_UP: case ROT_LOW: case ROT: case ORBA: return Gfx.SYNC;
@@ -193,6 +319,7 @@ final class Chan {
                 return l == null ? null : kind == LIFT_UP ? l.upperEv : l.lowerEv;
             }
             default:
+                if (ofVeil(kind)) return veilList(veil(d, code), kind);
                 Doc.DNote n = d.byUid(code);
                 return n != null ? Keyframes.list(n, kind - POS) : null;
         }
@@ -213,9 +340,55 @@ final class Chan {
                 return l == null ? 0f : kind == LIFT_UP ? l.upper : l.lower;
             }
             default:
+                if (ofVeil(kind)) return veilBase(veil(d, code), kind);
                 Doc.DNote n = d.byUid(code);
                 return n != null ? Keyframes.base(n, kind - POS) : 0f;
         }
+    }
+
+    private static List<Doc.Ev> veilList(Doc.DVeil v, int kind) {
+        if (v == null) return null;
+        switch (kind) {
+            case V_X: return v.xEv;
+            case V_Y: return v.yEv;
+            case V_RADIUS: return v.radiusEv;
+            case V_ALPHA: return v.opacityEv;
+            case V_GLITCH: return FxEvents.list(v, FxEvents.GLITCH);
+            case V_DIST: return FxEvents.list(v, FxEvents.DIST);
+            case V_ROT: return v.rotEv;
+            case V_BLUR: return v.blurEv;
+            default: return v.ptEv((kind - V_PT) / 2, (kind - V_PT) % 2 == 1);
+        }
+    }
+
+    private static float veilBase(Doc.DVeil v, int kind) {
+        if (v == null) return 0f;
+        switch (kind) {
+            case V_X: return v.x;
+            case V_Y: return v.y;
+            case V_RADIUS: return v.radius;
+            case V_ALPHA: return v.opacity;
+            case V_GLITCH: return 0f;
+            case V_DIST: return NoteDistortion.VEIL_BASE;
+            case V_ROT: return v.rotation;
+            case V_BLUR: return v.blur;
+            default: return kind - V_PT < v.points.length ? v.points[kind - V_PT] : 0f;
+        }
+    }
+
+    /** Sets what a channel of {@code v} is outside its events. @return false for 故障 and 扭曲, which are only events */
+    static boolean setVeilBase(Doc.DVeil v, int kind, float x) {
+        switch (kind) {
+            case V_X: v.x = x; break;
+            case V_Y: v.y = x; break;
+            case V_RADIUS: v.radius = x; break;
+            case V_ALPHA: v.opacity = x; break;
+            case V_GLITCH: case V_DIST: return false;
+            case V_ROT: v.rotation = x; break;
+            case V_BLUR: v.blur = x; break;
+            default: if (kind - V_PT < v.points.length) v.points[kind - V_PT] = x;
+        }
+        return true;
     }
 
     /** Sets the value outside every event (the field's channels with a base; nothing for the others). */
@@ -242,7 +415,11 @@ final class Chan {
      *         lane's own height, which is stored up positive and shown down positive.
      */
     static float scale(int kind) {
+        if (kind >= V_PT) return (kind - V_PT) % 2 == 0 ? 100f / 1920f : 100f / 1200f;
         switch (kind) {
+            case V_X: case V_RADIUS: return 100f / 1920f;
+            case V_Y: return 100f / 1200f;
+            case V_ALPHA: case V_GLITCH: case V_DIST: return 100f;
             case LIFT_UP: return -100f / 1200f;
             case UP: case LOW: case LIFT_LOW: case POS: case HEIGHT: return 100f / 1200f;
             case CAM: return 100f / 1920f;
@@ -256,7 +433,8 @@ final class Chan {
     /** @return the unit after a shown value. */
     static String unit(int kind) {
         switch (kind) {
-            case ROT_UP: case ROT_LOW: case ROT: case ORBA: return "°";
+            case ROT_UP: case ROT_LOW: case ROT: case ORBA: case V_ROT: return "°";
+            case V_BLUR: return "";
             case SCALE: return "×";
             case OFF: case WIDTH: return " 轨";
             case WAVE: return "波/拍";

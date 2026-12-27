@@ -73,7 +73,7 @@ final class Inspector {
         FW = Gfx.W - 18f - FX;
     }
     private static final int CH_MOVE = 0, CH_ROT = 1, CH_ALPHA = 2, CH_HEIGHT = 3, CH_LINE = 5,
-        CH_VEIL = 6, CH_OFFX = 7, CH_ORBX = 8, CH_ORBY = 9, CH_ORBR = 10, CH_ORBA = 11;
+        CH_OFFX = 7, CH_ORBX = 8, CH_ORBY = 9, CH_ORBR = 10, CH_ORBA = 11;
     private static final String[] LINE_IDS = {"f-up", "f-low", "f-cam", "f-scale"};
     /** Start distance of 先快后慢: 1.44 × the default fall, 1555.56 (1400 in the old 1080-high frame). */
     private static final float FAST_SLOW = Doc.SPAWN * 1400f / 972f;
@@ -155,6 +155,16 @@ final class Inspector {
         had = subject();
     }
 
+    /** @return true on the 水帘 / 漩涡 page, which is drawn in the event area ({@link VeilPage}), not as a panel. */
+    boolean veilTab() {
+        return tab == CURTAIN || tab == VEIL;
+    }
+
+    /** @return true when the open panel covers the event area. */
+    boolean covers() {
+        return shown && !veilTab();
+    }
+
     void close() {
         shown = false;
         pinned = false;
@@ -177,6 +187,7 @@ final class Inspector {
     void draw() {
         if (!visible()) return;
         boolean fl = floating();
+        if (fl && veilTab()) return;
         float bottom = bottom(), top = top();
         if (fl) {
             g.rect(X, BAR_Y, Gfx.W - X, bottom - BAR_Y, Gfx.BAR);
@@ -189,8 +200,9 @@ final class Inspector {
         // 写谱: the content under 钉 and × gets no mouse
         float pinX = Gfx.W - 18f - PIN_W * 2f - 4f;
         boolean onPin = fl && im.inside(pinX, PIN_Y, PIN_W * 2f + 4f, PIN_H), barOk = !onPin;
-        if (Gfx.PHONE && !fl && tab == EVENT) top = BAR_Y + 2f;         // a phone's event page has no row above it
-        if (tab == EVENT && !fl && ed.evKind != Chan.VJ) {  // docked: the event columns, a tapped event's numbers
+        boolean columns = tab == EVENT && ed.evKind != Chan.VJ || veilTab();
+        if (Gfx.PHONE && !fl && (tab == EVENT || veilTab())) top = BAR_Y + 2f;         // a phone's event page has no row above it
+        if (columns && !fl) {  // docked: the event columns, a tapped event's numbers
             ed.eventPane(X + 6f, top + 4f, Gfx.W - X - 12f, bottom - top - 8f);
             return;
         }
@@ -240,8 +252,6 @@ final class Inspector {
         if (tab == CHART) chartTab();
         else if (tab == NOTE) noteTab();
         else if (tab == FIELD) fieldTab();
-        else if (tab == CURTAIN) veilTab(true);
-        else if (tab == VEIL) veilTab(false);
         else if (tab == EVENT) eventTab();
         contentH = y - y0 + 30f;
         im.popClip();
@@ -280,7 +290,7 @@ final class Inspector {
     /** The docked panel's tab row (the 写谱 layout has none). */
     private void tabs() {
         if (Gfx.PHONE) {                            // no tabs (Kelvin 2026-12-19): the page's name, a way back
-            if (tab == EVENT) return;
+            if (tab == EVENT || veilTab()) return;
             g.text(TABS[tab], X + 18f, BAR_Y + TAB_H * 0.5f, 18, Gfx.INK1);
             if (im.button("tab-back", Gfx.W - 12f - 150f, BAR_Y, 150f, TAB_H, "‹ 返回事件", Im.NORMAL, 17)) {
                 tab = EVENT;
@@ -374,7 +384,7 @@ final class Inspector {
         return Doc.ease(v, back);
     }
 
-    private static float parseOrNaN(String s) {
+    static float parseOrNaN(String s) {
         try {
             return s.trim().isEmpty() ? Float.NaN : Float.parseFloat(s.trim());
         } catch (NumberFormatException e) {
@@ -2303,7 +2313,7 @@ final class Inspector {
                 float tx = cx + i * (tw + 6f);
                 if (im.button(new Im.Pair("k-col", k), tx, yy, tw, 26f, Chan.name(k), on ? Im.ON : Im.GHOST, 12)) {
                     EditorScreen.keyCol(i);             // at most three side by side (Kelvin 2026-12-19)
-                    ed.closeEv();
+                    ed.otherColumns();
                 }
                 g.rect(tx + 6f, yy + 23f, tw - 12f, 2f, Chan.color(k));
             }
@@ -2358,13 +2368,44 @@ final class Inspector {
     void keyPage(Doc.DNote n, float x, float top, float w, float h) {
         Session s = ed.s;
         int page = ed.keyPage;
+        boolean open = page(ed.lineName(n.uid) + " · " + KEY_PAGES[page], x, top, w, h, () -> {
+            if (page == KP_TRAIL) {
+                trail(s, n);
+            } else if (page == KP_GLITCH) {
+                glitch(s, n.glitches, "n", n.judgement - 2f, n.judgement, "只影响画面，不影响判定。");
+            } else if (page == KP_DIST) {
+                distortion(s, n.distortions, "n", n.judgement - 2f, n.judgement, NoteDistortion.DEFAULT_INTENSITY,
+                    "键平常不扭曲（0）；1 = 默认强度，2 = 两倍，最多 " + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
+            } else {
+                more(s, s.selected(), n);
+            }
+        });
+        if (!open) ed.keyPage = 0;
+    }
+
+    /**
+     * The same page for a 水帘 or 漩涡's 故障 or 扭曲 segments: what their columns do not show (频率, 错位 …).
+     *
+     * @return false once × is pressed
+     */
+    boolean veilFx(Doc.DVeil v, int kind, float x, float top, float w, float h) {
+        Session s = ed.s;
+        float from = ed.kf.beat(), to = from + 2f;
+        return page(ed.lineName(v.uid) + " · " + Chan.name(kind), x, top, w, h, () -> {
+            if (kind == Chan.V_GLITCH) {
+                glitch(s, v.glitches, "v", from, to, v.curtain ? "只影响画面。" : "只影响画面，挡手指的范围不变。");
+            } else {
+                distortion(s, v.distortions, "v", from, to, 2f, "平常 1（轻轻晃）；0 = 不晃，最多 "
+                    + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
+            }
+        });
+    }
+
+    /** A scrolling page titled {@code title} over the note area. @return false when its × was pressed */
+    private boolean page(String title, float x, float top, float w, float h, Runnable body) {
         g.box(x, top, w, h, 6f, Gfx.BAR, Gfx.SEL_LINE);
-        String pn = KEY_PAGES[page];
-        g.text(g.fit(ed.lineName(n.uid) + " · " + pn, 13, w - 60f), x + 12f, top + 16f, 13, Gfx.INK1);
-        if (im.button("kp-x", x + w - 34f, top + 4f, 26f, 24f, "×", Im.GHOST, 15)) {
-            ed.keyPage = 0;
-            return;
-        }
+        g.text(g.fit(title, 13, w - 60f), x + 12f, top + 16f, 13, Gfx.INK1);
+        if (im.button("kp-x", x + w - 34f, top + 4f, 26f, 24f, "×", Im.GHOST, 15)) return false;
         float bt = top + 32f, bh = top + h - bt - 4f;
         float x0 = X, cx = CX, cw = CW, fx = FX, fw = FW, y0 = y;
         X = x;
@@ -2381,16 +2422,7 @@ final class Inspector {
             im.pushClip(x, bt, w, bh);
             y = bt + 6f - kpScroll;
             float yStart = y;
-            if (page == KP_TRAIL) {
-                trail(s, n);
-            } else if (page == KP_GLITCH) {
-                glitch(s, n.glitches, "n", n.judgement - 2f, n.judgement, "只影响画面，不影响判定。");
-            } else if (page == KP_DIST) {
-                distortion(s, n.distortions, "n", n.judgement - 2f, n.judgement, NoteDistortion.DEFAULT_INTENSITY,
-                    "键平常不扭曲（0）；1 = 默认强度，2 = 两倍，最多 " + Im.fmt(NoteDistortion.MAX_INTENSITY) + "。");
-            } else {
-                more(s, s.selected(), n);
-            }
+            body.run();
             if (im.pressed && !im.rightPressed && im.active == null && im.hover(x, bt, w, bh)) {
                 im.active = KPPAN;
                 grab = im.my;
@@ -2406,6 +2438,7 @@ final class Inspector {
             FW = fw;
             y = y0;
         }
+        return true;
     }
 
     /** {@link #keyPage}'s 更多: what the old 音符 page had besides the columns, 残影, 故障 and 扭曲. */
@@ -2478,12 +2511,12 @@ final class Inspector {
             Doc.Ev e = list.get(ed.evIdx);
             int all = ed.clips.picked().size();
             if (all > r[1] - r[0] + 1) {
-                caption("一共选了 " + all + " 个事件（跨列、跨线都算），下面改的是 #" + (ed.evIdx + 1) + "，缓动一起改。");
+                caption("一共选了 " + all + " 个事件（" + ed.clips.columns() + "），下面改的是 #" + (ed.evIdx + 1) + "，缓动一起改。");
             } else if (r[1] > r[0]) {
                 caption("选了相邻的 " + (r[1] - r[0] + 1) + " 段（第 " + Im.fmt(list.get(r[0]).start) + " → "
                     + Im.fmt(list.get(r[1]).end) + " 拍），下面改的是 #" + (ed.evIdx + 1) + "，缓动一起改。");
             } else if (!Gfx.PHONE && !evPlain) {
-                caption("多选：Ctrl 点别的事件（哪一列、哪条线都行），Shift 点 = 一直选到那一段，Ctrl 拖过几列 = 框选。");
+                caption("多选：Ctrl 点别的事件（哪一列、哪条线都行），Shift 点 = 一直选到那一段，Ctrl 从空白处拖 = 框选，框几次都加在一起。");
             }
             int size = list.size();
             clipRow();
@@ -2677,7 +2710,8 @@ final class Inspector {
     }
 
     /** @return {@code v} made valid for the channel (opacity 0–1), NaN with a toast when it cannot be. */
-    private float fit(int kind, float v) {
+    float fit(int kind, float v) {
+        if (Chan.ofVeil(kind)) return VeilPage.fit(kind, v);
         if (kind == Chan.ALPHA || kind == Chan.NALPHA || kind == Chan.FX_TRAIL) return clamp(v, 0f, 1f);
         if (kind == Chan.FX_GLITCH || kind == Chan.FX_DIST || kind == Chan.WIDTH) return Math.max(0f, v);
         if (kind == Chan.SCALE && v <= 0f) {
@@ -3043,154 +3077,5 @@ final class Inspector {
         }
         if (LINE_IDS[k].equals(open)) evEditor(LINE_IDS[k], list, null, CH_LINE, base, sc, 0f,
             sc != 1f ? "%" : "");
-    }
-
-    // ================================================================== 水帘, 漩涡
-
-    /**
-     * 水帘 (CHART_FORMAT §6.1, Kelvin 2026-10-31: a curtain blurs everything under it, the HUD too, and is never
-     * judged) or 漩涡 (§6, Kelvin 2026-10-23, back as a spare since 2026-12-22): every one in a list, a circle or a
-     * polygon added at the playhead, and the selected one's time, place, size and x / y events.
-     */
-    private void veilTab(boolean curtain) {
-        Session s = ed.s;
-        List<Doc.DVeil> list = curtain ? s.doc.curtains : s.doc.veils;
-        String name = curtain ? "\u6c34\u5e18" : "\u6f29\u6da1";
-        title(name, list.isEmpty() ? null : list.size() + " \u5757");
-        for (int i = 0; i < list.size(); i++) {
-            Doc.DVeil v = list.get(i);
-            boolean on = v.uid == s.veilSel, hv = im.hover(CX, y, CW, 32f);
-            if (hv) im.cursor(Cursor.SystemCursor.Hand);
-            g.box(CX, y, CW, 32f, 5f, on ? Gfx.ITEM_ON : Gfx.ITEM, on ? Gfx.GND : hv ? Gfx.SEL_LINE : Gfx.ITEM_LINE);
-            g.text(name + " \u00b7 #" + (i + 1), CX + 12f, y + 16f, 12, Gfx.INK3);
-            g.text(v.polygon ? "\u591a\u8fb9\u5f62 \u00b7 " + v.pointCount() + " \u4e2a\u70b9"
-                    : "\u5706\u5f62 \u00b7 \u534a\u5f84 " + Im.fmt(v.radius), CX + 88f,
-                y + 16f, 13, v.polygon && v.pointCount() < 3 ? Gfx.BAD : Gfx.INK1);
-            g.text(span(v), CX + CW - 12f, y + 16f, 12, Gfx.INK3, 2);
-            if (im.click(new Im.Pair("v-row", i), CX, y, CW, 32f)) pick(v);
-            y += 38f;
-        }
-        float w2 = (CW - 8f) / 2f;
-        int add = -1;
-        if (im.button("v-add-c", CX, y, w2, 32f, "+ \u5706\u5f62" + name, Im.NORMAL, 13)) add = 0;
-        if (im.button("v-add-p", CX + w2 + 8f, y, w2, 32f, "+ \u591a\u8fb9\u5f62" + name, Im.NORMAL, 13)) add = 1;
-        y += 40f;
-        if (add >= 0) {
-            s.mark();
-            Doc.DVeil v = new Doc.DVeil();
-            v.polygon = add == 1;
-            if (v.polygon) v.points = ring(6, Veil.DEFAULT_RADIUS);
-            v.start = ed.snap(ed.beat);
-            v.end = v.start + 8f;
-            list.add(v);
-            s.veilSel = v.uid;
-            s.changed(false);
-        }
-        caption((curtain ? "水帘只模糊覆盖画面，不参与判定" : "漩涡会挡住判定：在里面按下的手指，抬起前打不到键")
-            + "；圆形还是多边形在新建时选好，多边形的点在预览里一个一个拖。");
-        Doc.DVeil v = s.doc.veilByUid(s.veilSel);
-        if (v == null || !list.contains(v)) return;
-        divider();
-        veilCard(s, v, list, name);
-    }
-
-    /** Selects a veil from the list (a second click clears it); seeks into its time when the playhead is outside. */
-    private void pick(Doc.DVeil v) {
-        Session s = ed.s;
-        if (s.veilSel == v.uid) {
-            s.veilSel = 0;
-            return;
-        }
-        s.veilSel = v.uid;
-        if (ed.beat < v.start || ed.beat > v.end) ed.seekBeat(Float.isNaN(v.start) ? v.end : v.start);
-    }
-
-    private void veilCard(Session s, Doc.DVeil v, List<Doc.DVeil> list, String kind) {
-        title("第 " + (list.indexOf(v) + 1) + " 块" + kind, v.polygon ? "多边形" : "圆形");
-        float w2 = (FW - 8f) / 2f;
-        label("出现");
-        String fs = im.field("v-from", FX, y, FW, 30f, Float.isNaN(v.start) ? "" : Im.fmt(v.start), "拍", true);
-        y += 38f;
-        label("消失");
-        String ts = im.field("v-to", FX, y, FW, 30f, Float.isNaN(v.end) ? "" : Im.fmt(v.end), "拍", true);
-        y += 38f;
-        label("位置");
-        float cx = im.num("v-x", FX, y, w2, 30f, v.x, "x");
-        float cy = im.num("v-y", FX + w2 + 8f, y, w2, 30f, v.y, "y");
-        y += 38f;
-        float r0 = v.polygon ? size(v) : v.radius;
-        float r = num("v-r", "大小", r0, v.polygon ? "外接圆半径" : "半径");
-        caption("位置按 1920 × 1200 的画面量，y 向上；出现、消失空着 = 不限。大小是整块等比放大缩小；多边形在预览里拖一个点，只动那个点。");
-        if (Float.isFinite(r) && r != r0 && r0 > 0f) {
-            s.mark();
-            r = clamp(r, Veil.MIN_SIZE, Veil.MAX_SIZE);
-            if (v.polygon) scale(v, r / r0);
-            else v.radius = r;
-            s.changed(false);
-        }
-        if (!Float.isNaN(cx) || !Float.isNaN(cy) || fs != null || ts != null) {
-            s.mark();
-            if (Float.isFinite(cx)) v.x = cx;
-            if (Float.isFinite(cy)) v.y = cy;
-            if (fs != null) v.start = parseOrNaN(fs);
-            if (ts != null) v.end = parseOrNaN(ts);
-            if (v.start > v.end) { // the game swaps them too
-                float t = v.start;
-                v.start = v.end;
-                v.end = t;
-            }
-            s.changed(false);
-        }
-        divider();
-        title("移动", null);
-        evGroup("v-xev", "横移 x", Gfx.GND, v.xEv, null, CH_VEIL, v.x);
-        evGroup("v-yev", "竖移 y", Gfx.GND, v.yEv, null, CH_VEIL, v.y);
-        caption("事件之外用上面的位置。");
-        divider();
-        if (im.button("v-copy", CX, y, 70f, 34f, "复制", Im.NORMAL)) {
-            s.mark();
-            Doc.DVeil c = v.copy(false);
-            c.shift(60f, -60f);
-            list.add(c);
-            s.veilSel = c.uid;
-            s.changed(false);
-        }
-        if (im.button("v-del", CX + CW - 70f, y, 70f, 34f, "删除", Im.DANGER)) ed.deleteVeil();
-        y += 46f;
-    }
-
-    /** @return a polygon veil's size: its farthest point from the centre. */
-    static float size(Doc.DVeil v) {
-        float r = 0f;
-        for (int i = 0; i < v.pointCount(); i++) {
-            r = Math.max(r, (float) Math.hypot(v.points[2 * i], v.points[2 * i + 1]));
-        }
-        return r;
-    }
-
-    /** Scales a polygon veil about its centre by {@code k}, keeping its shape (whole units, within the size limit). */
-    static void scale(Doc.DVeil v, float k) {
-        for (int i = 0; i < v.points.length; i++) {
-            v.points[i] = Math.max(-Veil.MAX_SIZE, Math.min(Veil.MAX_SIZE, Math.round(v.points[i] * k)));
-        }
-    }
-
-    /** @return a veil's time for the list: 「4 → 12 拍」, 「第 4 拍起」, 「到第 12 拍」 or 「一直都在」. */
-    private static String span(Doc.DVeil v) {
-        boolean a = !Float.isNaN(v.start), b = !Float.isNaN(v.end);
-        if (a && b) return Im.fmt(v.start) + " → " + Im.fmt(v.end) + " 拍";
-        if (a) return "第 " + Im.fmt(v.start) + " 拍起";
-        return b ? "到第 " + Im.fmt(v.end) + " 拍" : "一直都在";
-    }
-
-    /** @return a regular polygon of {@code n} points on radius {@code r}, the first straight up (whole units). */
-    static float[] ring(int n, float r) {
-        float[] p = new float[2 * n];
-        for (int k = 0; k < n; k++) {
-            double a = 2.0 * Math.PI * k / n;
-            p[2 * k] = Math.round(r * Math.sin(a));
-            p[2 * k + 1] = Math.round(r * Math.cos(a));
-        }
-        return p;
     }
 }

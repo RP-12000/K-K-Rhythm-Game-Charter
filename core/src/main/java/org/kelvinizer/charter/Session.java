@@ -222,10 +222,29 @@ public final class Session {
         doc.cleanBindings();
         doc.reflow();
         doc.settleLanes();
+        dropBare(doc.curtains, "水帘");
+        dropBare(doc.veils, "漩涡");
         dirty = true;
         version++;
         if (dragging && System.currentTimeMillis() - lastBuild < DRAG_BUILD_MS) buildPending = true;
         else rebuild();
+    }
+
+    /** 「水帘 2」 just taken away with its last event, for the editor's message; null = none. */
+    String gone;
+
+    /** A 水帘 or 漩涡 whose last event was deleted goes too (Kelvin 2026-12-27 「所有事件都没了就删掉」); undo brings it back. */
+    private void dropBare(List<Doc.DVeil> list, String name) {
+        for (int i = list.size() - 1; i >= 0; i--) {
+            Doc.DVeil v = list.get(i);
+            boolean bare = v.bare();
+            if (bare && v.had) {
+                list.remove(i);
+                gone = name + " " + (i + 1);
+                if (veilSel == v.uid) veilSel = 0;
+            }
+            v.had = !bare;
+        }
     }
 
     /** Once per frame: runs a rebuild a drag postponed. */

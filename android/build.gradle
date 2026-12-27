@@ -54,7 +54,7 @@ android {
     minSdkVersion 26
     // 35, not 36: Android 16 ignores the landscape lock on tablets for apps that target 36
     targetSdkVersion 35
-    versionCode 7
+    versionCode 8
     versionName "$projectVersion"
   }
   compileOptions {

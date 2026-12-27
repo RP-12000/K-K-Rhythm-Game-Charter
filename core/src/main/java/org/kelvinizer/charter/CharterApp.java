@@ -19,7 +19,7 @@ import org.kelvinizer.ui.Draw;
  */
 public final class CharterApp extends ApplicationAdapter {
     /** The Charter's version, shown in the window title, the library and the editor (Kelvin 2026-12-17). */
-    public static final String VERSION = "4.1.1";
+    public static final String VERSION = "4.2";
     /** The one game version 同步到游戏 works with (Kelvin 2026-12-23); set it anew with each game release. */
     static final String GAME_VERSION = "0.4.0";
     /** One screen of the editor. */

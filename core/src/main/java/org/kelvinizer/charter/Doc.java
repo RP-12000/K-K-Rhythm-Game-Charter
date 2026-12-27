@@ -357,6 +357,19 @@ public final class Doc {
         /** A curtain's blur (reference units) and its events; unused on a veil. */
         public float blur = Veil.DEFAULT_BLUR;
         public final ArrayList<Ev> blurEv = new ArrayList<>();
+        /** Each polygon point's x and y events (point 0 first, grown by {@link #ptEv}), and a circle's radius events. */
+        private final ArrayList<ArrayList<Ev>> ptEvs = new ArrayList<>();
+        public final ArrayList<Ev> radiusEv = new ArrayList<>();
+        /**
+         * A 水帘: it is there from its first event to the end of its last one (Kelvin 2026-12-27 「就是“出现”和“消失”是和事件
+         * 相关的」), so {@link #start} and {@link #end} are a 漩涡's alone (生效 / 失效, when it blocks). {@code openStart} /
+         * {@code openEnd}: an old chart's curtain without that limit.
+         */
+        public boolean curtain, openStart, openEnd;
+        /** It had events at the last change: losing the last one takes it away ({@link Session#changed}). */
+        boolean had;
+        /** 故障 and 扭曲 as events ({@link FxEvents}). */
+        final FxEvents[] fx = new FxEvents[3];
 
         public DVeil() {
             this(nextUid++);
@@ -368,6 +381,89 @@ public final class Doc {
 
         public int pointCount() {
             return points.length / 2;
+        }
+
+        /** @return the events of point {@code i} (from 0) along x, or along y. */
+        public ArrayList<Ev> ptEv(int i, boolean y) {
+            int k = 2 * i + (y ? 1 : 0);
+            while (ptEvs.size() <= k) ptEvs.add(new ArrayList<>());
+            return ptEvs.get(k);
+        }
+
+        /** @return every event list of its own (故障 and 扭曲 are segments, not here). */
+        List<ArrayList<Ev>> lists() {
+            ArrayList<ArrayList<Ev>> all = new ArrayList<>(java.util.Arrays.asList(xEv, yEv, rotEv, opacityEv));
+            all.add(polygon ? null : radiusEv);
+            all.add(curtain ? blurEv : null);
+            if (polygon) all.addAll(ptEvs);
+            all.removeIf(l -> l == null);
+            return all;
+        }
+
+        /** @return the first and last beat of its events, null without any. */
+        float[] span() {
+            float a = Float.POSITIVE_INFINITY, z = Float.NEGATIVE_INFINITY;
+            for (List<Ev> l : lists()) {
+                for (Ev e : l) {
+                    a = Math.min(a, e.start);
+                    z = Math.max(z, e.end);
+                }
+            }
+            for (DGlitch x : glitches) {
+                if (!Float.isNaN(x.from)) a = Math.min(a, x.from);
+                if (!Float.isNaN(x.to)) z = Math.max(z, x.to);
+            }
+            for (DDist x : distortions) {
+                if (!Float.isNaN(x.from)) a = Math.min(a, x.from);
+                if (!Float.isNaN(x.to)) z = Math.max(z, x.to);
+            }
+            return a <= z ? new float[]{a, z} : null;
+        }
+
+        /** @return the beats it is on screen {first, last}, as the game counts them; ±∞ without a limit. */
+        float[] shown() {
+            float[] s = span();
+            float a = s != null ? s[0] : Float.POSITIVE_INFINITY, z = s != null ? s[1] : Float.NEGATIVE_INFINITY;
+            if (curtain) {
+                return new float[]{openStart ? Float.NEGATIVE_INFINITY : a, openEnd ? Float.POSITIVE_INFINITY : z};
+            }
+            return new float[]{Float.isNaN(start) ? Float.NEGATIVE_INFINITY : Math.min(a, start),
+                Float.isNaN(end) ? Float.POSITIVE_INFINITY : Math.max(z, end)};
+        }
+
+        /** @return how many events and segments it has. */
+        int eventCount() {
+            int c = glitches.size() + distortions.size();
+            for (List<Ev> l : lists()) c += l.size();
+            return c;
+        }
+
+        /** @return true without a single event or segment. */
+        boolean bare() {
+            for (List<Ev> l : lists()) if (!l.isEmpty()) return false;
+            return glitches.isEmpty() && distortions.isEmpty();
+        }
+
+        /**
+         * A curtain read from a file: its {@code from} / {@code to} become part of its events, a constant 透明 before
+         * the first or after the last one, so it still comes and goes when it did.
+         */
+        private void spanFromTimes() {
+            openStart = Float.isNaN(start);
+            openEnd = Float.isNaN(end);
+            float[] s = span();
+            float a = openStart ? s != null ? s[0] : 0f : start, z = openEnd ? s != null ? s[1] : a : end;
+            start = end = Float.NaN;
+            if (openStart && openEnd) return;
+            opacityEv.sort((p, q) -> Float.compare(p.start, q.start));
+            if (opacityEv.isEmpty()) {
+                if (s == null || a < s[0] || z > s[1]) opacityEv.add(new Ev(a, Math.max(a, z), opacity, opacity, 1f));
+                return;
+            }
+            float last = opacityEv.get(0).end;
+            for (Ev e : opacityEv) last = Math.max(last, e.end);
+            if (!openStart && a < s[0]) opacityEv.add(0, new Ev(a, opacityEv.get(0).start, opacity, opacity, 1f));
+            if (!openEnd && z > s[1]) opacityEv.add(new Ev(last, z, opacity, opacity, 1f));
         }
 
         /** Moves the centre by (dx, dy) together with its x / y events. */
@@ -404,6 +500,12 @@ public final class Doc {
             for (DDist d : distortions) v.distortions.add(d.copy());
             v.blur = blur;
             copyAll(blurEv, v.blurEv);
+            copyAll(radiusEv, v.radiusEv);
+            for (int i = 0; i < ptEvs.size(); i++) copyAll(ptEvs.get(i), v.ptEv(i / 2, i % 2 == 1));
+            v.curtain = curtain;
+            v.openStart = openStart;
+            v.openEnd = openEnd;
+            v.had = had;
             return v;
         }
     }
@@ -1237,7 +1339,9 @@ public final class Doc {
         float b = 0f;
         for (DNote n : notes) b = Math.max(b, n.end());
         for (DVeil v : veils) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
-        for (DVeil v : curtains) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
+        for (List<DVeil> l : java.util.Arrays.asList(veils, curtains)) {
+            for (DVeil v : l) if (v.span() != null) b = Math.max(b, v.span()[1]);
+        }
         for (Seg s : bpms) b = Math.max(b, s.beat);
         return b;
     }
@@ -1539,6 +1643,9 @@ public final class Doc {
             DVeil x = readVeil(v);
             x.blur = v.blur();
             read(v.blurEvents(), x.blurEv);
+            x.curtain = true;
+            x.spanFromTimes();
+            x.had = !x.bare();
             d.curtains.add(x);
         }
         d.sortAll();
@@ -1563,6 +1670,12 @@ public final class Doc {
         read(v.opacityEvents(), x.opacityEv);
         readGlitches(v.glitches(), x.glitches);
         readDistortions(v.distortions(), x.distortions);
+        read(v.radiusEvents(), x.radiusEv);
+        for (int i = 0; i < v.pointCount(); i++) {
+            read(v.pointXEvents(i), x.ptEv(i, false));
+            read(v.pointYEvents(i), x.ptEv(i, true));
+        }
+        x.had = !x.bare();
         return x;
     }
 
@@ -1806,13 +1919,26 @@ public final class Doc {
         b.append(", \"x\": ").append(num(v.x)).append(", \"y\": ").append(num(v.y));
         if (v.rotation != 0f) b.append(", \"rotation\": ").append(num(v.rotation));
         if (v.opacity != 1f) b.append(", \"opacity\": ").append(num(v.opacity));
-        if (Float.isFinite(v.start)) b.append(", \"startTime\": ").append(num(v.start));
-        if (Float.isFinite(v.end)) b.append(", \"endTime\": ").append(num(v.end));
+        float[] t = v.curtain ? v.shown() : new float[]{v.start, v.end};         // a curtain's: from its events
+        if (Float.isFinite(t[0])) b.append(", \"startTime\": ").append(num(t[0]));
+        if (Float.isFinite(t[1])) b.append(", \"endTime\": ").append(num(t[1]));
         // the centre's events have no type of their own (the game writes none either)
         if (!v.xEv.isEmpty()) events(b.append(", \"xEvents\": "), v.xEv, null);
         if (!v.yEv.isEmpty()) events(b.append(", \"yEvents\": "), v.yEv, null);
         if (!v.rotEv.isEmpty()) events(b.append(", \"rotationEvents\": "), v.rotEv, "Rotation");
         if (!v.opacityEv.isEmpty()) events(b.append(", \"opacityEvents\": "), v.opacityEv, "Opacity");
+        if (!v.polygon && !v.radiusEv.isEmpty()) events(b.append(", \"radiusEvents\": "), v.radiusEv, null);
+        boolean pts = false;
+        for (int i = 0; v.polygon && i < v.pointCount(); i++) {
+            ArrayList<Ev> px = v.ptEv(i, false), py = v.ptEv(i, true);
+            if (px.isEmpty() && py.isEmpty()) continue;
+            b.append(pts ? ", " : ", \"pointEvents\": [").append("{ \"point\": ").append(i + 1);
+            pts = true;
+            if (!px.isEmpty()) events(b.append(", \"xEvents\": "), px, null);
+            if (!py.isEmpty()) events(b.append(", \"yEvents\": "), py, null);
+            b.append(" }");
+        }
+        if (pts) b.append(']');
         glitches(b, v.glitches);
         distortions(b, v.distortions);
         b.append(" }");

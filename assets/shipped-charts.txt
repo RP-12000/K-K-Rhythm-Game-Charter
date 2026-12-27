@@ -1,53 +1,74 @@
 # MD5 of every chart with notes that a release of the game or the Charter brought, up to Charter 4.1.1 (2026-12-27): on a
 # device such a file is a release's, not somebody's own (OfficialCharts). Add the old ones when a release replaces charts.
 06f0272d3d418624269ee74de600f781 Confusion/Abyss
+1f3d28050c5c296a03ea2e9443b4fb2b Confusion/Abyss
 0756caef5b2887d32f37df3705cbc985 Confusion/Deep
 09d85cd1dd1b1080013cfb33519730b7 Confusion/Deep
 8e0ffca1fb9b1bf1b25668d90f975e03 Confusion/Deep
 8ec0cfa9989a16e5b1785a97dda60050 Confusion/Deep
 ee0fdd6a39fb71d70c0cef5a2522a309 Confusion/Deep
 08062adb98309a196a8eb804f1b4b8e8 Confusion/Deep
+1534879e807f944124ac8a30c6716d83 Confusion/Deep
 a7803526216abcd557e86aee688817ab Confusion/Shallow
 f499e7783a100ab20dc1b8c6e097db65 Confusion/Shallow
+f893d21ead4583b1d16b4282a7863f6a Confusion/Shallow
 6250afea7e367bf81bf7e2d882dc79fb Dash from my eyes/Abyss
 f6e027d85367e4385776054458a85568 Dash from my eyes/Abyss
+71e12954e78b3a8ed571b13d96430871 Dash from my eyes/Abyss
 a3e0ce576075e8ab9121f49a52900822 Dash from my eyes/Deep
 af3f8ea158fca4b99e96343504a81d1d Dash from my eyes/Deep
 b4cf4a16f4727d06982df321673a77e4 Dash from my eyes/Deep
 c5b999df9064d28a198c75b97db1f756 Dash from my eyes/Deep
 c09b5cc280bb310d25993e081810fdc0 Dash from my eyes/Deep
+e1afd02792460f35fae328644cd9370a Dash from my eyes/Deep
+b5ca4adbfb9e82715fef35c5d311dc9a Dash from my eyes/Deep
 39a4c9360f2aee6d82e0e4e95f5634dd Dash from my eyes/Medium
 5aa94241ca2ea243a4dca994051a4225 Dash from my eyes/Medium
 df3559628ee9b2f5eee43945833242ee Dash from my eyes/Medium
 631d03ecf7cf9380ae5fd140c0eda27e Devouring Loop/Abyss
 ad0b78b5dd0fbc0013ee5ad9486355f7 Devouring Loop/Abyss
+6a9ac65f728420a7a589c82ecd72a602 Devouring Loop/Abyss
 397505a5e50252ba432a3caeac6d4d90 Devouring Loop/Deep
 b600db20f9740f9029c3988423680931 Devouring Loop/Deep
 f4114f500004ea6dd053f838e203916c Devouring Loop/Deep
+7716f34582559a929806eb904ae194d8 Devouring Loop/Deep
 d990ef172e93bd176703694ae91946bf Devouring Loop/Shallow
+54c8aed508f6732e895a67962d12cc7a Devouring Loop/Shallow
 10abd1e55217617d321fa1655d727440 Introduction/Shallow
 6b31513bfa22405a1025e2db8af13abc Introduction/Shallow
 ffb8807a804a21ee74727529943c1dd1 Introduction/Shallow
 94c61b1eb70d608d804372509da67d66 Introduction/Shallow
+4e7b55dab3b8da3cbdc4dc6ccbe080cd Introduction/Shallow
 40805cf7daa0811b9486493eac236fb2 Memoria/Abyss
 59f40e8b311eec170d0c09777bd4f5c7 Memoria/Abyss
+901849fe1a24ef0a447a547ccc58fd58 Memoria/Abyss
 064d19a8c38b0b68550eecb789fac74c Memoria/Deep
 5f7be5a1b0021b05ac28b0a6d1e7a9d2 Memoria/Deep
 6a13de7382ec59ceeb381f5b9605e22f Memoria/Deep
+7d6adb4ec34e33198847574b6d78c11b Memoria/Deep
 38eb6a6013f6ebbd8f024398702aa042 My Soul/Abyss
 f48f45abac7a6468fbc35133732d17b3 My Soul/Abyss
 4eae1905eb7b722fc66be71d363476e3 My Soul/Abyss
+a0d4c2e54ef8998794767c9c95c5f27c My Soul/Abyss
 89b10957ec88fd2b808bfb98c58bad0b My Soul/Deep
 d8410d0b7a49e04cbabd845cff96aa87 My Soul/Deep
 e91eba1c16003b0108108240f4ea8430 My Soul/Deep
 6df6591ad5eb477effb40aebca8b2856 My Soul/Deep
+74740445a35f9493e6d090cf26e6de2a My Soul/Deep
 e9e3fa2c394a999bafe956c18b0e4d63 My Soul/Medium
 cb4199de5391b51cad05750e9f3be8f1 氷点/Abyss
+fb5d8ccbefd7d6189b6a7156229523f3 氷点/Abyss
 08069f70d437c47bd1f22bb180563de8 氷点/Deep
 18c6e784ce48dc467ff239c695567de0 氷点/Deep
 5ff57f6c215f95e59081667a493c1719 氷点/Deep
+3acffe0ad4fd7b013cead4bdbb21395a 氷点/Deep
 abc927305e40a5c9009e3da1af10021f 氷点/Medium
 ba6e6efa0c5f2f9634686dc38c12c29d 氷点/Medium
 e8fbd1cd533223a974350c7039d0ae53 氷点/Medium
+51570bec4d002d576b6f840d63733b00 氷点/Medium
 aa7e14ca183af51754be722a04227c31 氷点/Shallow
 afeec6fdcb76c7f6153420451e060f3c 氷点/Shallow
+a71bfcb18ef9b8ba698930b4d9bc010b 氷点/Shallow
+# the same for music that a release replaced
+7565122753d34f3d6e8336b81a4c189c Introduction/Introduction.wav
+6222e143a47fcd0ea98e16ac92c4216b Introduction/Introduction.wav

@@ -115,6 +115,17 @@ final class EventClip {
         return out;
     }
 
+    /** @return how many events are picked in each column, e.g. 「位置 2、角度 1」. */
+    String columns() {
+        LinkedHashMap<String, Integer> n = new LinkedHashMap<>();
+        for (Mark m : picked()) n.merge(Chan.name(m.kind), 1, Integer::sum);
+        StringBuilder b = new StringBuilder();
+        for (Map.Entry<String, Integer> e : n.entrySet()) {
+            b.append(b.length() > 0 ? "、" : "").append(e.getKey()).append(" ").append(e.getValue());
+        }
+        return b.toString();
+    }
+
     /** @return true when {@code e} is picked beside the event editor's range. */
     boolean marked(Doc.Ev e) {
         if (!marks.isEmpty() && ed.evShown()) for (Mark m : marks) if (m.ev == e) return true;
@@ -133,6 +144,13 @@ final class EventClip {
     void toggle(ArrayList<Mark> was, int code, int kind, Doc.Ev e) {
         boolean out = was.removeIf(m -> m.ev == e);
         if (!out || was.isEmpty()) was.add(new Mark(code, kind, Chan.lane, e));
+        set(was);
+    }
+
+    /** Picks {@code more} beside {@code was}, the events picked before. */
+    void add(ArrayList<Mark> was, List<Mark> more) {
+        for (Mark m : more) was.removeIf(w -> w.ev == m.ev);
+        was.addAll(more);
         set(was);
     }
 
@@ -167,8 +185,8 @@ final class EventClip {
             if (Chan.lift(m.kind)) Chan.lane = m.lane;
             it.base = m.kind == Chan.OFF ? d.home(n) : Chan.base(d, m.code, m.kind);
             Chan.lane = was;
-            if (n != null && fx(m.kind)) {
-                Object seg = segs(n, m.kind).get(at(Chan.list(d, m.code, m.kind), m.ev));
+            if (fx(m.kind)) {
+                Object seg = segs(d, m.code, m.kind).get(at(Chan.list(d, m.code, m.kind), m.ev));
                 it.seg = seg instanceof Doc.DTrail ? ((Doc.DTrail) seg).copy()
                     : seg instanceof Doc.DGlitch ? ((Doc.DGlitch) seg).copy() : ((Doc.DDist) seg).copy();
             }
@@ -208,11 +226,14 @@ final class EventClip {
     }
 
     private static boolean fx(int kind) {
-        return kind >= Chan.FX_TRAIL && kind <= Chan.FX_DIST;
+        return kind >= Chan.FX_TRAIL && kind <= Chan.FX_DIST || kind == Chan.V_GLITCH || kind == Chan.V_DIST;
     }
 
     @SuppressWarnings("unchecked")
-    private static List<Object> segs(Doc.DNote n, int kind) {
+    private static List<Object> segs(Doc d, int code, int kind) {
+        Doc.DVeil v = Chan.veil(d, code);
+        if (v != null) return (List<Object>) (List<?>) (kind == Chan.V_GLITCH ? v.glitches : v.distortions);
+        Doc.DNote n = d.byUid(code);
         return (List<Object>) (List<?>) (kind == Chan.FX_TRAIL ? n.trails : kind == Chan.FX_GLITCH ? n.glitches
             : n.distortions);
     }
@@ -227,6 +248,10 @@ final class EventClip {
     private ArrayList<Integer> targets() {
         ArrayList<Integer> out = new ArrayList<>();
         Doc d = ed.s.doc;
+        if (ed.veils.sel() != null) {                       // its columns are what the event area shows
+            out.add(ed.s.veilSel);
+            return out;
+        }
         if (ofLines() && ed.keyNote() == null) {
             int line = ed.evCode < 0 && ed.shown.contains(ed.evCode) ? ed.evCode : 0;
             for (int c : ed.shown) if (line == 0 && c < 0) line = c;
@@ -249,7 +274,7 @@ final class EventClip {
 
     /** @return true when everything copied is a judgement line's or the whole field's, which no note takes. */
     private static boolean ofLines() {
-        for (Item it : clip) if (!Chan.field(it.kind)) return false;
+        for (Item it : clip) if (!Chan.field(it.kind) || Chan.ofVeil(it.kind)) return false;
         return true;
     }
 
@@ -265,11 +290,33 @@ final class EventClip {
                 default: return -1;
             }
         }
+        Doc.DVeil v = Chan.veil(d, code);
+        if (v != null) {
+            if (kind >= Chan.V_PT) {
+                // one point's movement goes on the one point looked at, else on the point of the same number
+                int at = kind - Chan.V_PT, to = onePoint() && Chan.points.size() == 1 ? Chan.points.get(0) : at / 2;
+                return v.polygon && to < v.pointCount() ? Chan.V_PT + 2 * to + at % 2 : -1;
+            }
+            for (int k : Chan.veilAll(v)) if (k == kind) return kind;
+            return -1;
+        }
         Doc.DNote n = d.byUid(code);
         if (n == null || Chan.field(kind)) return -1;
         boolean ok = kind == Chan.OFF ? n.slides() : kind == Chan.HEIGHT ? n.sustained()
             : kind == Chan.WIDTH || kind == Chan.WAVE ? n.canSpan() : kind != Chan.ORBA || n.inLane() && n.orbit;
         return ok ? kind : -1;
+    }
+
+    /** @return true when every copied point event is the same point's. */
+    private static boolean onePoint() {
+        int p = -1;
+        for (Item it : clip) {
+            if (it.kind < Chan.V_PT) continue;
+            int i = (it.kind - Chan.V_PT) / 2;
+            if (p >= 0 && p != i) return false;
+            p = i;
+        }
+        return p >= 0;
     }
 
     /** Pastes the copied events, asking first when some do not fit. */
@@ -343,7 +390,7 @@ final class EventClip {
         for (Put p : bad) {
             on.add(ed.lineName(p.code));
             if (!seen.add(p.item)) continue;                // counted on another note
-            String src = Chan.field(p.item.kind) ? "判定线" : "音符";
+            String src = Chan.ofVeil(p.item.kind) ? "水帘 / 漩涡" : Chan.field(p.item.kind) ? "判定线" : "音符";
             what.merge(src + "「" + Chan.name(p.item.kind) + "」", 1, Integer::sum);
         }
         StringBuilder b = new StringBuilder();
@@ -399,7 +446,7 @@ final class EventClip {
                 e.to += by;
             }
             if (it.seg != null) {                               // with its 长度, 频率 …
-                segs(n, p.kind).add(segment(it.seg, e, p));
+                segs(d, p.code, p.kind).add(segment(it.seg, e, p));
                 Chan.list(d, p.code, p.kind);
                 continue;
             }
@@ -409,7 +456,7 @@ final class EventClip {
             made.add(e);
             l.sort((x, y) -> Float.compare(x.start, y.start));
         }
-        for (int c : on) if (c > 0) d.byUid(c).sortGlitches();
+        for (int c : on) if (c > 0 && d.byUid(c) != null) d.byUid(c).sortGlitches();
         boolean own = false;                                    // on a lane's own stretch: say which lane
         for (Put p : puts) own |= Chan.lift(p.kind);
         ed.closeEv();

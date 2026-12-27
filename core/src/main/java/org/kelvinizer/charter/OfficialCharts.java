@@ -31,11 +31,15 @@ import java.util.TreeMap;
 /**
  * 制谱器自带的谱面（2026-12-23，Kelvin：「把制谱器和游戏包体解绑」）：安装包更新后，把这台设备上没动过的自带谱面换成新的；
  * 改过、拉取过、导入过的留着，自带是空谱的难度一直用本地的，删掉的歌不会回来。和设备上装的游戏没有关系。
+ * 例外：速度、offset 或音乐变了的歌，以前自带过、没动过的谱现在是空谱的，也跟着变空，不然整首歌都换不了。
+ * 换掉的自带谱面和音乐不留备份（2026-12-27，Kelvin：「能不备份吗，我感觉会导致别人手机里的垃圾备份太多了」）；认不出是自带的才先备份。
  * The charts a Charter package brings, kept up to date in the app's own folder: after an update a chart nobody touched
  * here becomes the new one; one that was edited, pulled or imported stays, a difficulty the package has empty is always
- * the local one's, and a deleted song stays away. The game on the device has no part in it. A file is only replaced
- * after a copy went to {@code backups/<song>}, where 回溯 lists the charts. Plain Java over a folder and a
- * {@link Source}, so it runs without a device.
+ * the local one's, and a deleted song stays away. The exception: when the song's tempo, offset or music changed, an
+ * untouched chart of an earlier release that the package now has empty is emptied too, or it would hold the whole song
+ * back. The game on the device has no part in it. A chart or music that a release brought is replaced without a copy,
+ * which would only fill the device; what is not known as a release's goes to {@code backups/<song>} first, where 回溯
+ * lists the charts. Plain Java over a folder and a {@link Source}, so it runs without a device.
  */
 public final class OfficialCharts {
     /** Where the package's songs come from: {@code Charts/<song>/<file>} and {@code Introduction/<file>}. */
@@ -47,14 +51,14 @@ public final class OfficialCharts {
     }
 
     static final String TUTORIAL = "Introduction", CHARTS = "Charts";
-    /** By chart ({@code Charts/<song>/<file>}, a tab): the MD5 of the package's chart last seen or put here. */
+    /** By file ({@code Charts/<song>/<file>}, a tab): the MD5 of the package's chart or music last seen or put here. */
     private static final String RECORD = "official.txt";
     private static final String SONG = SongInfo.FILE_NAME;
     private static final JsonFactory JSON = new JsonFactory();
 
     private final File home;
     private final Source source;
-    /** The MD5s of every chart a release ever brought: such a file is nobody's own, whatever the record says. */
+    /** The MD5s of the charts and music earlier releases brought: nobody's own, whatever the record says. */
     private final Set<String> shipped;
     private final Map<String, String> official;
 
@@ -92,7 +96,7 @@ public final class OfficialCharts {
             byte[] b = bytes(key + "/" + name);
             if (b == null) continue;                                    // a folder inside the song: not ours
             write(new File(dir, name), b);
-            if (isJson(name)) official.put(key + "/" + name, md5(b));
+            if (isJson(name) || isMusic(name)) official.put(key + "/" + name, md5(b));
         }
     }
 
@@ -100,20 +104,24 @@ public final class OfficialCharts {
         List<String> names = new ArrayList<>();
         for (String n : source.list(key)) names.add(n);
         // the charts first: which are the package's to replace, and whether a chart of somebody's own is here
-        List<String> replace = new ArrayList<>();
+        List<String> replace = new ArrayList<>(), emptied = new ArrayList<>();
         boolean own = false;
         for (Difficulty d : Difficulty.values()) {
             String name = d.fileName(), path = key + "/" + name;
             File f = new File(dir, name);
             byte[] theirs = names.contains(name) ? bytes(path) : null, mine = f.isFile() ? read(f) : null;
             if (theirs == null || empty(theirs) && mine != null) {
-                own |= mine != null && !empty(mine);
+                if (mine != null && !empty(mine)) {
+                    String m = md5(mine);
+                    if (theirs != null && released(path, m)) emptied.add(name);
+                    else own = true;
+                }
             } else if (mine == null || empty(mine)) {
                 replace.add(name);
             } else {
                 String m = md5(mine);
                 if (m.equals(md5(theirs))) official.put(path, m);
-                else if (m.equals(official.get(path)) || shipped.contains(m)) replace.add(name);
+                else if (released(path, m)) replace.add(name);
                 else own = true;
             }
         }
@@ -121,14 +129,17 @@ public final class OfficialCharts {
         // the charts of one song share its tempo and music: with an own chart here and either of them changed in the
         // package, new charts would run beside the music, so the song stays whole as it is
         if (own && (tempo || music)) return;
+        if (tempo || music) replace.addAll(emptied);
         for (String name : replace) {
             byte[] theirs = bytes(key + "/" + name);
-            put(dir, name, theirs);
+            put(key, dir, name, theirs);
             official.put(key + "/" + name, md5(theirs));
         }
         if (own) return;
         if (music) {
-            for (String n : list(dir)) if (isMusic(n)) backup(home, dir, n);
+            for (String n : list(dir)) {
+                if (isMusic(n) && !released(key + "/" + n, md5(read(new File(dir, n))))) backup(home, dir, n);
+            }
             for (String n : list(dir)) if (isMusic(n) && !names.contains(n)) new File(dir, n).delete();
         }
         for (String name : names) {
@@ -136,7 +147,10 @@ public final class OfficialCharts {
             File f = new File(dir, name);
             String path = key + "/" + name;
             if (isMusic(name)) {
-                if (music) write(f, bytes(path));
+                if (!music) continue;
+                byte[] b = bytes(path);
+                write(f, b);
+                official.put(path, md5(b));
             } else if (!f.isFile()) {
                 if (isJacket(name) && hasJacket(dir)) continue;         // one picked here, under another name
                 byte[] b = bytes(path);
@@ -146,8 +160,8 @@ public final class OfficialCharts {
             } else if (SONG.equals(name)) {
                 byte[] b = bytes(path);
                 String m = md5(read(f));
-                if (!m.equals(md5(b)) && !tempo && !m.equals(official.get(path)) && !shipped.contains(m)) continue;
-                if (!m.equals(md5(b))) put(dir, name, b);
+                if (!m.equals(md5(b)) && !tempo && !released(path, m)) continue;
+                if (!m.equals(md5(b))) put(key, dir, name, b);
                 official.put(path, md5(b));
             }
         }
@@ -221,9 +235,19 @@ public final class OfficialCharts {
 
     // ------------------------------------------------------------------ files
 
-    private void put(File dir, String name, byte[] b) throws IOException {
-        if (new File(dir, name).isFile()) backup(home, dir, name);
-        write(new File(dir, name), b);
+    /** @return true when a file with the MD5 {@code m} at {@code path} is a release's, as it came */
+    private boolean released(String path, String m) {
+        return m.equals(official.get(path)) || shipped.contains(m);
+    }
+
+    /** Replaces {@code dir/name}; one that is neither a release's nor blank goes to the backups first. */
+    private void put(String key, File dir, String name, byte[] b) throws IOException {
+        File f = new File(dir, name);
+        if (f.isFile()) {
+            byte[] old = read(f);
+            if (!released(key + "/" + name, md5(old)) && !(isChart(name) && blank(old))) backup(home, dir, name);
+        }
+        write(f, b);
     }
 
     /**
@@ -323,7 +347,9 @@ public final class OfficialCharts {
         for (String n : names) {
             if (!isMusic(n)) continue;
             File f = new File(dir, n);
-            if (!f.isFile() || !md5(read(f)).equals(md5(bytes(key + "/" + n)))) return false;
+            String m = f.isFile() ? md5(read(f)) : null;
+            if (m == null || !m.equals(md5(bytes(key + "/" + n)))) return false;
+            official.put(key + "/" + n, m);
         }
         return true;
     }
@@ -354,6 +380,24 @@ public final class OfficialCharts {
                     return p.nextToken() == JsonToken.END_ARRAY;
                 }
                 p.skipChildren();
+            }
+            return p.currentToken() == JsonToken.END_OBJECT;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    /** @return true for a chart with nothing in it: no notes, and no lines, curtains or events either */
+    static boolean blank(byte[] chart) {
+        try (JsonParser p = JSON.createParser(chart)) {
+            if (p.nextToken() != JsonToken.START_OBJECT) return false;
+            while (p.nextToken() == JsonToken.FIELD_NAME) {
+                boolean editor = "editor".equals(p.currentName());      // the editor's own settings, in every chart
+                if (p.nextToken().isStructStart() && !editor) {
+                    if (!p.nextToken().isStructEnd()) return false;
+                } else {
+                    p.skipChildren();
+                }
             }
             return p.currentToken() == JsonToken.END_OBJECT;
         } catch (IOException e) {
