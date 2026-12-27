@@ -13,13 +13,13 @@ import java.util.TreeSet;
 
 /**
  * 关键帧（Kelvin 2026-12-04：「之前能够在三维制谱器上使用的内容，简化版本要装进二维制谱器里面，关键帧之类的那些」）。
- * 选中音符（浪花、潮汐也算），按 K 在播放头记一个关键帧：位置（离判定线多远）、横移、旋转在这一拍的值被记住；
+ * 选中音符（浪花、潮汐也算），按 K 在播放头记一个关键帧：位置（离判定线多远）、轨道、旋转在这一拍的值被记住；
  * 走到别的拍，拖预览里的手柄或改右边的数，就又是一个关键帧，两个关键帧之间自动过渡。谱面文件的写法不变：
  * 一段过渡就是原来的一段事件，关键帧 = 事件的开头或结尾；只有一个关键帧时写成长度为 0 的事件。
  * 事件之外照游戏的规则回到平常的值（位置是不显示）。
  *
  * <p>Keyframes, the simplified port of the 3D editor's: with notes selected (tides too), K records a keyframe at
- * the playhead for position (distance from the line), 横移 and rotation; at another beat a drag of the preview
+ * the playhead for position (distance from the line), 轨道 and rotation; at another beat a drag of the preview
  * handles or a typed value makes the next one, and the value eases between two keyframes. The chart format is
  * unchanged: a span between two keyframes is one ordinary event, a keyframe is an event's start or end, and a lone
  * keyframe is a zero-length event. Outside every event the game's rule holds: the value goes back to its base (a
@@ -38,7 +38,7 @@ final class Keyframes {
     static final int WIDTH = 9, WAVE = 10;
     static final String[] NAMES = {"位置", "轨道", "旋转", "透明"};
     /** The easing tiles: the exponent of the span after a keyframe, and their names. */
-    static final float[] EASES = {0.33f, 0.5f, 1f, 2f, 3f};
+    static final float[] EASES = {-3f, -2f, 1f, 2f, 3f};
     static final String[] EASE_NAMES = {"先快后慢", "稍快后慢", "匀速", "稍慢后快", "先慢后快"};
     private static final float EPS = 0.002f, MIN_GAP = 1f / 64f;
     private static final Comparator<Doc.Ev> BY_START = (a, b) -> Float.compare(a.start, b.start);
@@ -61,7 +61,7 @@ final class Keyframes {
         }
     }
 
-    /** @return true when channel {@code ch} means something on {@code n} (横移 only on notes that slide). */
+    /** @return true when channel {@code ch} means something on {@code n} (轨道 only on notes that slide). */
     static boolean applies(Doc.DNote n, int ch) {
         return ch != OFF || n.slides();
     }
@@ -70,8 +70,7 @@ final class Keyframes {
     static float base(Doc.DNote n, int ch) {
         switch (ch) {
             case POS: return Doc.SPAWN;
-            case OFF: return n.offsetX;
-            case ROT: return 0f;
+            case OFF: case ROT: return 0f;                      // 轨道: the key's own lane
             case HEIGHT: return n.height;
             case ORBA: return Float.isNaN(n.orbitAngle) ? 0f : n.orbitAngle;
             case FX: case FX + 1: case FX + 2: return 0f;
@@ -138,6 +137,7 @@ final class Keyframes {
             float v = in.valueAt(b);
             Doc.Ev tail = new Doc.Ev(b, in.end, v, in.to, in.exp);
             tail.rel = in.rel;
+            tail.locked = in.locked;
             in.end = b;
             in.to = v;
             in.flow = Float.NaN;
@@ -276,12 +276,15 @@ final class Keyframes {
         }
     }
 
-    /** @return true when K may record 横移 on {@code n}: a still offset would be lost outside its events. */
+    /**
+     * @return true when K may record 轨道 on {@code n}: a 浪花 across the window gets a length by its events, so only
+     *         one that has some already
+     */
     private static boolean slides(Doc.DNote n) {
-        return n.slides() && (!n.offEv.isEmpty() || n.offsetX == 0f);
+        return n.slides() && (!n.offEv.isEmpty() || !n.canSpan() || n.spanned());
     }
 
-    /** Records the pose of {@code n} at beat {@code b}: position, 横移 and rotation. */
+    /** Records the pose of {@code n} at beat {@code b}: position, 轨道 and rotation. */
     static void keyPose(Doc.DNote n, float b) {
         key(n, POS, b);
         if (slides(n)) key(n, OFF, b);
@@ -305,7 +308,7 @@ final class Keyframes {
     /** The grab: its beat, the pointer at the press (world), the turn's centre and angle so far. */
     private float gBeat, gRx, gRy, gCx, gCy, gAngle, gTurn;
     private final ArrayList<Doc.DNote> gNotes = new ArrayList<>();
-    /** {position, 横移, rotation} of each grabbed note at the press. */
+    /** {position, 轨道 (units from the centre line), rotation} of each grabbed note at the press. */
     private final ArrayList<float[]> gStart = new ArrayList<>();
     private final float[] bx = new float[5];
     /** This frame's handles in UI px: the move handle, the turn handle; false when the note is not drawn. */
@@ -513,7 +516,7 @@ final class Keyframes {
         if (grab != G_MOVE && grab != G_TURN) return;
         String tip = grab == G_TURN ? "旋转 " + num(valueAt(n, ROT, gBeat)) + "°"
             : "位置 " + num(valueAt(n, POS, gBeat))
-                + (slides(n) ? " · 轨道 " + Chan.show(Chan.OFF, valueAt(n, OFF, gBeat)) : "");
+                + (slides(n) ? " · 轨道 " + Im.fmt(Chan.laneAt(ed.s.doc, n, valueAt(n, OFF, gBeat))) : "");
         tip += " · 记在第 " + Im.fmt(gBeat) + " 拍";
         float tw = g.width(tip, 12) + 18f;
         float tx = MathUtils.clamp(hMx - tw * 0.5f, EditorScreen.PX + 4f, EditorScreen.PX + EditorScreen.PW - tw - 4f);
@@ -539,7 +542,7 @@ final class Keyframes {
 
     /**
      * A press in the preview at world point ({@code rx}, {@code ry}): on a handle it starts the drag that sets
-     * the selected notes' position and 横移 (the move handle) or rotation (the turn handle) at the playhead.
+     * the selected notes' position and 轨道 (the move handle) or rotation (the turn handle) at the playhead.
      *
      * @return true when a handle was grabbed
      */
@@ -562,12 +565,13 @@ final class Keyframes {
         gStart.clear();
         for (Doc.DNote n : ed.s.selected()) {
             gNotes.add(n);
-            gStart.add(new float[]{valueAt(n, POS, gBeat), valueAt(n, OFF, gBeat), valueAt(n, ROT, gBeat)});
+            gStart.add(new float[]{valueAt(n, POS, gBeat), valueAt(n, OFF, gBeat) + ed.s.doc.home(n),
+                valueAt(n, ROT, gBeat)});
         }
         return true;
     }
 
-    /** The handle drag: whole tens of position and 横移, whole 5° of rotation; Shift lifts the snapping. */
+    /** The handle drag: whole tens of position and 轨道, whole 5° of rotation; Shift lifts the snapping. */
     void drag(float rx, float ry) {
         if (grab != G_MOVE && grab != G_TURN) return;
         boolean free = ed.im.shift;
@@ -580,7 +584,8 @@ final class Keyframes {
                 Doc.DNote n = gNotes.get(i);
                 float[] v = gStart.get(i);
                 set(n, POS, gBeat, grid(v[0] + (n.line == Line.UPPER ? -dy : dy), 10f, free));
-                if (slides(n)) set(n, OFF, gBeat, grid(v[1] + dx / Field.kx(), 10f, free));
+                if (!slides(n)) continue;                       // its lane may have moved since the press
+                set(n, OFF, gBeat, grid(v[1] + dx / Field.kx(), 10f, free) - ed.s.doc.home(n));
             }
         } else {
             float a = MathUtils.atan2(ry - gCy, rx - gCx) * MathUtils.radiansToDegrees, d = a - gAngle;

@@ -244,8 +244,6 @@ final class VideoExport {
         double endMs = Math.max(pv.endMs(), musicMs);
         pv.beginRun(endMs);
         double sec = PREROLL_SEC + (endMs + TAIL_MS - leadMs) / 1000.0;
-        String cap = System.getProperty("kk.exportSec");             // the self-test's short clips
-        if (cap != null) sec = Math.min(sec, Double.parseDouble(cap));
         frames = (int) Math.ceil(sec * FPS);
         fbo = new FrameBuffer(Pixmap.Format.RGBA8888, width, HEIGHT, true);
         fbo.getColorBufferTexture().setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
@@ -260,7 +258,7 @@ final class VideoExport {
         float v = (float) i / FPS;
         pv.seek(v < PREROLL_SEC ? leadMs : leadMs + (v - PREROLL_SEC) * 1000.0, 1f / FPS, true);
         fbo.begin();
-        VeilRenderer.drawInto(fbo);                                 // the curtains' passes come back here
+        VeilRenderer.drawInto(fbo);                                 // the veils' and curtains' passes come back
         Gdx.gl.glDisable(GL20.GL_SCISSOR_TEST);
         float lit = 1f - dim;
         Gdx.gl.glClearColor(bg.r * lit, bg.g * lit, bg.b * lit, 1f);

@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.INTERNET"/>
   <uses-feature android:glEsVersion="0x00020000" android:required="true"/>
-  <!-- the game on the same device: its charts come first when Charts is refreshed (AndroidPlatform.refresh) -->
+  <!-- the game on the same device: 同步到游戏 asks for its version and hands it a song (AndroidPlatform.syncToGame) -->
   <queries>
     <package android:name="org.kelvinizer" />
   </queries>

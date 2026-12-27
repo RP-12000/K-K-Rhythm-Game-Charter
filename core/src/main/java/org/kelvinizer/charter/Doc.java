@@ -1,10 +1,12 @@
 package org.kelvinizer.charter;
 
 import org.kelvinizer.elements.Chart;
+import org.kelvinizer.elements.ChartFormatV5;
 import org.kelvinizer.elements.ChartMapper;
 import org.kelvinizer.elements.Events;
 import org.kelvinizer.elements.JudgementLine;
 import org.kelvinizer.elements.Lane;
+import org.kelvinizer.elements.LaneCurve;
 import org.kelvinizer.elements.Line;
 import org.kelvinizer.elements.Note;
 import org.kelvinizer.elements.NoteDistortion;
@@ -42,17 +44,16 @@ public final class Doc {
     public final ArrayList<Seg> bpms = new ArrayList<>();
     public float offsetMs;
     /**
-     * 流速 BPM (editor-only {@code flowBpmList}, Kelvin 2026-10-15): from {@code beat} on, falls under
-     * {@link #flowFall} count their beats at this BPM, so a fast song need not fall fast. Sorted by
-     * beat; empty = the tempo itself. The falls are still written as plain beats for the game.
+     * 流速 BPM (editor-only {@code flowBpmList}): the falls count their beats at this BPM from {@code beat} on, the
+     * judgements theirs at {@link #bpms}: two tempos that do not touch each other (Kelvin 2026-12-22 「判定点跟着曲目
+     * bpm，下落的那个拍数是跟着流速bpm，两套独立的系统」). Sorted by beat; empty = the default,
+     * {@link #defaultFlow} of the song's tempo. The falls are still written as plain beats for the game.
      */
     public final ArrayList<Seg> flows = new ArrayList<>();
-    /** 统一流速 (editor-only {@code "fallBy": "flow"}): falls are timed by {@link #flows}; false = 统一拍数. */
-    public boolean flowFall;
     /** Lanes sorted by id (non-zero, unique). */
     public final ArrayList<DLane> lanes = new ArrayList<>();
     /**
-     * Finite lanes: exactly {@link #laneSet} of this many, sharing 1920 × the global scale around the
+     * Finite lanes: exactly this many, sharing 1920 × the global scale around the
      * axis. 0 = unlimited (fixed widths tiled out from the axis, the screen only shows some). Key
      * {@code laneCount}, read by the game as {@code Chart.laneLimit()} (CHART_FORMAT §3.1).
      */
@@ -89,10 +90,29 @@ public final class Doc {
      */
     public final ArrayList<float[]> vjudge = new ArrayList<>();
     public final ArrayList<DNote> notes = new ArrayList<>();
+    /** Veils (漩涡, CHART_FORMAT §6) in file order: a finger pressed inside one judges nothing until it lifts. */
+    public final ArrayList<DVeil> veils = new ArrayList<>();
     /** Curtains (水帘, CHART_FORMAT §6.1) in file order: shapes that only blur what is under them. */
     public final ArrayList<DVeil> curtains = new ArrayList<>();
 
     private static int nextUid = 1;
+
+    // ================================================================== ease
+
+    /** @return true for a reversed ease, stored negative ({@link Events#eased}). */
+    public static boolean reversed(float exp) {
+        return exp < 0f;
+    }
+
+    /** @return the ease as the file has it: number {@code n} (1 or more), forwards or reversed. */
+    public static float ease(float n, boolean reverse) {
+        return reverse && n != 1f ? -n : n;
+    }
+
+    /** @return an ease as text: 「2」, reversed 「2 反向」. */
+    public static String easeText(float exp) {
+        return Im.fmt(Math.abs(exp)) + (reversed(exp) ? " 反向" : "");
+    }
 
     // ================================================================== parts
 
@@ -111,6 +131,12 @@ public final class Doc {
          * {@code "flow"}); {@link Doc#reflow} keeps its start on the tempo and flow BPM. NaN = none.
          */
         public float flow = Float.NaN;
+        /**
+         * 锁定（Kelvin 2026-12-26「加一个按钮叫锁定事件，可以选择把一些事件锁定在他们的拍数上」）: the event stays on its
+         * beats when its note's judgement moves (dragging, 判定拍, 平移, nudging); pasting a copy still moves it.
+         * Editor-only key {@code "lock": true}; the game skips it.
+         */
+        public boolean locked;
 
         public Ev(float start, float end, float from, float to, float exp) {
             this.start = start;
@@ -124,6 +150,7 @@ public final class Doc {
             Ev e = new Ev(start, end, from, to, exp);
             e.rel = rel;
             e.flow = flow;
+            e.locked = locked;
             return e;
         }
 
@@ -131,7 +158,27 @@ public final class Doc {
         public float valueAt(float t) {
             if (end <= start) return to;
             float p = Math.max(0f, Math.min(1f, (t - start) / (end - start)));
-            return from + (to - from) * (float) Math.pow(p, exp);
+            return from + (to - from) * (float) Events.eased(p, exp);
+        }
+
+        /** @return the ease of this event's part up to beat {@code b}, cut off there: its own, or fitted if reversed. */
+        public float headEase(float b) {
+            return reversed(exp) ? fitEase(start, b) : exp;
+        }
+
+        /** @return the ease of this event's part from beat {@code b} on: its own if reversed, or fitted. */
+        public float tailEase(float b) {
+            return exp == 1f || reversed(exp) ? exp : fitEase(b, end);
+        }
+
+        /** @return the ease that goes from {@code a} to {@code b} through this event's value halfway. */
+        private float fitEase(float a, float b) {
+            float va = valueAt(a), vb = valueAt(b);
+            if (Math.abs(vb - va) <= 1e-3f) return 1f;
+            double r = (valueAt((a + b) * 0.5f) - va) / (vb - va);
+            if (!(r > 1e-4 && r < 1 - 1e-4)) return 1f;
+            double n = Math.log(Math.min(r, 1 - r)) / Math.log(0.5);
+            return ease((float) (Math.round(Math.min(20.0, n) * 1000.0) / 1000.0), r > 0.5);
         }
     }
 
@@ -202,6 +249,11 @@ public final class Doc {
         /** @return true when either line is lifted in this lane at some beat. */
         public boolean lifted() {
             return upper != 0f || lower != 0f || !upperEv.isEmpty() || !lowerEv.isEmpty();
+        }
+
+        /** @return true when this lane is always there, as wide and as high as a lane nothing is set on. */
+        boolean plain() {
+            return width == Lane.DEFAULT_WIDTH && widthEv.isEmpty() && insert == null && delete == null && !lifted();
         }
 
         public DLane copy() {
@@ -286,9 +338,9 @@ public final class Doc {
 
     /**
      * A curtain (水帘, CHART_FORMAT §6.1): a circle or a polygon anywhere on the field that blurs what is under it and
-     * never judges (the class kept the name of the veils, 漩涡, removed on 2026-12-12). {@code start}/{@code end} are
-     * NaN when unbounded; {@code points} holds x0, y0, x1, y1, … measured from the centre (y up). {@code uid} stays
-     * the same across copies.
+     * never judges; or a veil (漩涡, §6; away from 2026-12-12 to 12-22, a spare since): a finger pressed inside it
+     * while it shows judges nothing until it lifts. {@code start}/{@code end} are NaN when unbounded; {@code points}
+     * holds x0, y0, x1, y1, … measured from the centre (y up). {@code uid} stays the same across copies.
      */
     public static final class DVeil {
         public final int uid;
@@ -378,11 +430,20 @@ public final class Doc {
         public float judgement, duration, height;
         /** Appearance beat as read from the file; NaN for new notes (written as the earliest event). */
         public float appearance = Float.NaN;
-        /** The tail {@link Doc#setAutoTail} last set under 统一流速; while the tail keeps it, it follows the flow speed. */
+        /** The tail {@link Doc#setAutoTail} last set; while the tail keeps it, it follows the flow speed. */
         public float autoH = Float.NaN;
+        /**
+         * The suggested tail in ref units per flow beat: {@link Doc#APPROACH}, or the speed of the note's own fall when
+         * its tail matched that when it was read (a 4-beat fall: 270), so tail and head stay as fast.
+         */
+        float tailRate = APPROACH;
         public final ArrayList<Ev> move = new ArrayList<>(), rot = new ArrayList<>();
         public final ArrayList<Ev> alpha = new ArrayList<>(), heightEv = new ArrayList<>();
-        /** 横移 events (Kelvin 2026-10-28): the offset by beat; outside every event {@link #offsetX} applies. */
+        /**
+         * 轨道 events (Kelvin 2026-10-28; 2026-12-25 「轨道和判定本身绑定」): the lane by beat, in reference units from
+         * {@link #lane} / {@link #seaX} (a 浪花: from {@link #spanX}). Held outside the events; {@link Doc#settleLanes}
+         * keeps it at 0 at the key's beat, so the lane is always the one it is judged in.
+         */
         public final ArrayList<Ev> offEv = new ArrayList<>();
         /**
          * A 浪花's 长度 and 波动速度 as curves (Kelvin 2026-12-20: 「浪花…长度…作为可以改变的曲线参数出现」「波动速度也
@@ -439,9 +500,18 @@ public final class Doc {
             return type == NoteType.UNIVERSAL || type == NoteType.TIDE_MINE;
         }
 
-        /** @return true when 横移 applies: a lane note, or a 浪花 with a length (game 8.16, slides its bar). */
+        /** @return true when 轨道 events apply: a key, or a 浪花 (they give one across the window a length). */
         public boolean slides() {
-            return inLane() || spanned();
+            return type.inLane() || canSpan();
+        }
+
+        /** @return where the 轨道 events put the note at {@code beat}, from its lane: held outside the events. */
+        float laneMove(float beat) {
+            Ev cur = null;
+            for (Ev e : offEv) if (e.start <= beat && (cur == null || e.start >= cur.start)) cur = e;
+            if (cur != null) return beat >= cur.end ? cur.to : cur.valueAt(beat);
+            for (Ev e : offEv) if (cur == null || e.start < cur.start) cur = e;
+            return cur == null ? 0f : cur.from;
         }
 
         /** @return true for a 浪花 / 潮汐 (or mine) with its own {@code "width"}, 0 included (game §8.69). */
@@ -465,8 +535,8 @@ public final class Doc {
         public float pivotX, pivotY;
         /** TIDE / TIDE STREAM wave speed (§3, Kelvin 2026-10-28): waves per beat, positive to the right, 0 = still. */
         public float waveSpeed;
-        /** Lane-note body offset (§3, Kelvin 2026-10-28): reference units to the screen's right on both lines. */
-        public float offsetX;
+        /** Where the file has a key the game moved to the lane it is judged in ({@link Note#writtenAt}), else NaN. */
+        private float writtenAt = Float.NaN;
 
         public DNote(NoteType type, Line line, int lane, float judgement) {
             this(nextUid++, type, line, lane, judgement);
@@ -511,6 +581,7 @@ public final class Doc {
             n.height = height;
             n.appearance = appearance;
             n.autoH = autoH;
+            n.tailRate = tailRate;
             copyAll(move, n.move);
             copyAll(rot, n.rot);
             copyAll(offEv, n.offEv);
@@ -541,13 +612,12 @@ public final class Doc {
             n.pivotX = pivotX;
             n.pivotY = pivotY;
             n.waveSpeed = waveSpeed;
-            n.offsetX = offsetX;
             return n;
         }
 
         /**
          * Moves the judgement by {@code db}. Every event is absolute now (Kelvin 2026-12-11), so they all go
-         * along, as in {@link #shift}; the appearance and the trail and glitch windows too.
+         * along, as in {@link #shift}, except locked ones; the appearance and the trail and glitch windows too.
          */
         public void retime(float db) {
             shift(db);
@@ -575,21 +645,29 @@ public final class Doc {
             }
         }
 
-        /** Moves the note by {@code db} beats together with all its events, absolute ones too (「整体平移」). */
+        /**
+         * Moves the note by {@code db} beats together with its events, absolute ones too (「整体平移」); a locked event
+         * ({@link Ev#locked}) stays on its beats.
+         */
         public void shift(float db) {
+            shift(db, false);
+        }
+
+        /** As {@link #shift(float)}; {@code all}: locked events go along too (a pasted copy lands as a whole). */
+        public void shift(float db, boolean all) {
             judgement += db;
             if (!Float.isNaN(appearance)) appearance += db;
-            shiftAll(move, db);
-            shiftAll(rot, db);
-            shiftAll(offEv, db);
-            shiftAll(widthEv, db);
-            shiftAll(waveEv, db);
-            shiftAll(orbXEv, db);
-            shiftAll(orbYEv, db);
-            shiftAll(orbRadEv, db);
-            shiftAll(orbAngEv, db);
-            shiftAll(alpha, db);
-            shiftAll(heightEv, db);
+            shiftAll(move, db, all);
+            shiftAll(rot, db, all);
+            shiftAll(offEv, db, all);
+            shiftAll(widthEv, db, all);
+            shiftAll(waveEv, db, all);
+            shiftAll(orbXEv, db, all);
+            shiftAll(orbYEv, db, all);
+            shiftAll(orbRadEv, db, all);
+            shiftAll(orbAngEv, db, all);
+            shiftAll(alpha, db, all);
+            shiftAll(heightEv, db, all);
             moveWindows(db);
         }
 
@@ -634,7 +712,6 @@ public final class Doc {
         d.iterations = iterations;
         for (Seg s : bpms) d.bpms.add(new Seg(s.beat, s.bpm));
         for (Seg s : flows) d.flows.add(new Seg(s.beat, s.bpm));
-        d.flowFall = flowFall;
         d.offsetMs = offsetMs;
         d.laneCount = laneCount;
         for (DLane l : lanes) d.lanes.add(l.copy());
@@ -655,6 +732,7 @@ public final class Doc {
         for (LNode n : lowerNodes) d.lowerNodes.add(n.copy());
         for (float[] v : vjudge) d.vjudge.add(v.clone());
         for (DNote n : notes) d.notes.add(n.copy(true));
+        for (DVeil v : veils) d.veils.add(v.copy(true));
         for (DVeil v : curtains) d.curtains.add(v.copy(true));
         return d;
     }
@@ -665,6 +743,7 @@ public final class Doc {
     }
 
     public DVeil veilByUid(int uid) {
+        for (DVeil v : veils) if (v.uid == uid) return v;
         for (DVeil v : curtains) if (v.uid == uid) return v;
         return null;
     }
@@ -674,73 +753,11 @@ public final class Doc {
         return null;
     }
 
-    /** @return the lane ids of {@code n} finite lanes: −⌊n/2⌋..−1, 1..⌈n/2⌉. */
-    public static int[] laneSet(int n) {
-        int left = n / 2, right = n - left;
-        int[] ids = new int[n];
-        for (int i = 0; i < left; i++) ids[i] = i - left;
-        for (int i = 0; i < right; i++) ids[left + i] = i + 1;
-        return ids;
-    }
-
     /** Adds lane {@code id} (default width and opacity) if it is missing. */
     public void ensureLane(int id) {
         if (id == 0 || lane(id) != null) return;
         lanes.add(new DLane(id));
         sortLanes();
-    }
-
-    /**
-     * @return whether lanes {@code a} &lt; {@code b} are next to each other (unlimited lanes: every id but 0 is a
-     * lane).
-     */
-    public boolean adjacent(int a, int b) {
-        if (a >= b) return false;
-        for (int k = a + 1; k < b; k++) if (k == 0 ? lane(0) != null : laneCount == 0 || lane(k) != null) return false;
-        return true;
-    }
-
-    /**
-     * Inserts a lane between the adjacent lanes {@code a} &lt; {@code b} (§3.6): the free id between
-     * them (0 between −1 and 1), else {@code b} (or {@code a} on the left side) after moving that
-     * lane and every lane further out, with their notes and events, one id outwards. It appears at
-     * {@code beat}, growing over one beat from 0 to its neighbours' mean width, exponent 1.
-     * @return the new lane's id
-     */
-    public int insertLane(int a, int b, float beat) {
-        float w = 0.5f * (lane(a) != null ? lane(a).width : Lane.DEFAULT_WIDTH)
-            + 0.5f * (lane(b) != null ? lane(b).width : Lane.DEFAULT_WIDTH);
-        int id;
-        if (a < 0 && b > 0) id = 0;
-        else if (laneCount > 0 && b - a > 1) id = a + 1;
-        else if (a >= 0) shiftLanes(id = b, 1);
-        else shiftLanes(id = a, -1);
-        DLane l = new DLane(id);
-        l.width = w;
-        l.insert = new Ev(beat, beat + 1f, 0f, w, 1f);
-        lanes.add(l);
-        sortLanes();
-        if (laneCount > 0) laneCount = lanes.size();
-        return id;
-    }
-
-    /**
-     * Removes lane {@code id} and the notes on it, then moves the lanes further out one id back in (the reverse of
-     * {@link #insertLane}).
-     */
-    public void removeLane(int id) {
-        lanes.removeIf(l -> l.id == id);
-        notes.removeIf(n -> n.inLane() && n.lane == id);
-        if (id > 0) shiftLanes(id + 1, -1);
-        else if (id < 0) shiftLanes(id - 1, 1);
-        sortLanes();
-        if (laneCount > 0) laneCount = lanes.size();
-    }
-
-    /** Moves lane {@code from} and every lane further out from the axis (with their notes) by {@code by} ids. */
-    private void shiftLanes(int from, int by) {
-        for (DLane l : lanes) if (from > 0 ? l.id >= from : l.id <= from) l.id += by;
-        for (DNote n : notes) if (n.inLane() && (from > 0 ? n.lane >= from : n.lane <= from)) n.lane += by;
     }
 
     public int laneIndex(int id) {
@@ -759,14 +776,68 @@ public final class Doc {
         bpms.sort(Comparator.comparingDouble(s -> s.beat));
     }
 
-    // ================================================================== 统一流速 (Kelvin 2026-10-15)
+    // ================================================================== 流速 BPM (Kelvin 2026-10-15)
 
     /** @return the flow BPM at {@code beat} ({@link #flows}, or the tempo when there are none). */
     public float flowAt(float beat) {
-        if (flows.isEmpty()) return bpmAt(beat);
+        if (flows.isEmpty()) return defaultFlow(bpmAt(beat));
         Seg cur = flows.get(0);
         for (Seg s : flows) if (s.beat <= beat) cur = s;
         return cur.bpm;
+    }
+
+    /**
+     * The flow BPM a song of {@code bpm} falls at unless the chart sets its own (Kelvin 2026-12-22 「170~210范围内的流速
+     * bpm就等于其bpm，超过210或者170的就渐进到160和220，类似于双曲线」): itself from 170 to 210, outside a hyperbola that
+     * leaves there at the same slope and nears 160 below and 220 above (280 → 218.8, 120 → 161.7), to 0.1.
+     */
+    public static float defaultFlow(float bpm) {
+        if (bpm >= 170f && bpm <= 210f) return bpm;
+        float v = bpm > 210f ? 220f - 100f / (bpm - 200f) : 160f + 100f / (180f - bpm);
+        return Math.round(v * 10f) / 10f;
+    }
+
+    /** @return the default flow BPM of every tempo segment, as {@link #flows} would hold them. */
+    private ArrayList<Seg> defaultFlows() {
+        ArrayList<Seg> out = new ArrayList<>();
+        for (Seg s : bpms) out.add(new Seg(out.isEmpty() ? 0f : s.beat, defaultFlow(s.bpm)));
+        return out;
+    }
+
+    /** @return true when the default flow BPM is the song's own tempo all the way. */
+    private boolean flowIsTempo() {
+        for (Seg s : bpms) if (defaultFlow(s.bpm) != s.bpm) return false;
+        return true;
+    }
+
+    /** @return true when {@link #flows} holds just what the default is. */
+    private boolean flowsAreDefault() {
+        ArrayList<Seg> d = defaultFlows();
+        if (d.size() != flows.size()) return false;
+        for (int i = 0; i < d.size(); i++) {
+            if (Math.abs(d.get(i).beat - flows.get(i).beat) > 1e-3f
+                || Math.abs(d.get(i).bpm - flows.get(i).bpm) > 0.01f) return false;
+        }
+        return true;
+    }
+
+    /**
+     * After reading a file: a list that is the default goes (the chart follows the song's tempo again); a chart with
+     * falls and no list, written before the default was a curve, gets the speed it falls at as its own, so it does not
+     * change when it is opened.
+     */
+    private void settleFlows() {
+        if (!flows.isEmpty()) {
+            if (flowsAreDefault()) flows.clear();
+            return;
+        }
+        if (flowIsTempo()) return;
+        for (Seg s : bpms) flows.add(new Seg(flows.isEmpty() ? 0f : s.beat, s.bpm));
+        linkFalls();
+        boolean falls = false;
+        for (DNote n : notes) for (Ev e : n.move) falls |= !Float.isNaN(e.flow);
+        if (falls) usualIsTwo();
+        else flows.clear();
     }
 
     public void sortFlows() {
@@ -798,9 +869,9 @@ public final class Doc {
         return 0;
     }
 
-    /** @return the fall speed in ref units per beat at {@code beat}: 540, or 540 per flow beat under 统一流速. */
+    /** @return the default fall's speed in ref units per song beat at {@code beat}: {@link #APPROACH} per flow beat. */
     public float speed(float beat) {
-        return flowFall ? APPROACH * flowAt(beat) / bpmAt(beat) : APPROACH;
+        return APPROACH * flowAt(beat) / bpmAt(beat);
     }
 
     /** @return the start beat of a fall of {@code flowBeats} flow beats that ends at {@code judgement}. */
@@ -808,10 +879,9 @@ public final class Doc {
         return (float) beatOf(msOf(judgement) - flowBeats * 60000.0 / flowAt(judgement));
     }
 
-    /** @return the suggested tail: {@link #APPROACH} per beat of the duration, per flow beat under 统一流速. */
+    /** @return the suggested tail: {@link DNote#tailRate} per flow beat of the duration. */
     public float autoHeight(DNote n) {
-        if (!flowFall) return n.duration * APPROACH;
-        return (float) (APPROACH * (msOf(n.judgement + n.duration) - msOf(n.judgement))
+        return (float) (n.tailRate * (msOf(n.judgement + n.duration) - msOf(n.judgement))
             * flowAt(n.judgement) / 60000.0);
     }
 
@@ -823,17 +893,112 @@ public final class Doc {
 
     public void setAutoTail(DNote n) {
         n.height = autoHeight(n);
-        n.autoH = flowFall ? n.height : Float.NaN;
+        n.autoH = n.height;
     }
 
-    /** Under 统一流速: turns {@code n}'s single fall (as {@link DNote#approach} sets it) into a flow fall. */
+    /** @return the speed of {@code n}'s fall over {@code beats} beats if it is one even fall onto the line, or NaN. */
+    private static float fallRate(DNote n, float beats) {
+        Ev e = n.move.size() == 1 ? n.move.get(0) : null;
+        return e != null && e.to == 0f && e.from > 0f && e.exp == 1f && beats > 0f ? e.from / beats : Float.NaN;
+    }
+
+    /** @return whether {@code n}'s movement is one fall in plain beats that ends on the line at its judgement. */
+    private static boolean plainFall(DNote n) {
+        Ev e = n.move.size() == 1 ? n.move.get(0) : null;
+        return e != null && Float.isNaN(e.flow) && Math.abs(e.end - n.judgement) < 1e-4f && e.to == 0f && e.start < e.end;
+    }
+
+    /** @return the speed (ref units per flow beat) most even falls have. */
+    private float usualFallRate() {
+        java.util.HashMap<Integer, Integer> count = new java.util.HashMap<>();
+        int best = 0;
+        float rate = APPROACH;
+        for (DNote n : notes) {
+            float r = n.move.size() == 1 ? fallRate(n, n.move.get(0).flow) : Float.NaN;
+            if (Float.isNaN(r)) continue;
+            int k = count.merge(Math.round(r), 1, Integer::sum);
+            if (k > best) {
+                best = k;
+                rate = r;
+            }
+        }
+        return Math.abs(rate - APPROACH) < 0.5f ? APPROACH : rate;
+    }
+
+    /** @return the flow BPM the chart falls at from beat 0: what {@link #startFlow} would write, or what is written. */
+    public float flowNow() {
+        return flows.isEmpty() ? Math.round(flowAt(0f) * usualFallRate() / APPROACH * 10f) / 10f : flows.get(0).bpm;
+    }
+
+    /**
+     * Gives the chart a flow BPM of its own, at the speed it falls at now. The chart's usual fall becomes
+     * {@link #SPAWN} in 2 flow beats, whatever it was written as (4 beats at 280 = flow 140: 「流速120应该是120bpm下
+     * 两拍1080->0」, Kelvin 2026-12-22); a note faster or slower than the usual keeps that ratio.
+     */
+    public void startFlow() {
+        if (!flows.isEmpty()) return;
+        flows.addAll(defaultFlows());
+        usualIsTwo();
+    }
+
+    /** Counts the falls anew so that the usual one is 2 flow beats; {@link #flows} makes up for it, nothing moves. */
+    private void usualIsTwo() {
+        float scale = usualFallRate() / APPROACH;
+        if (scale == 1f) return;
+        for (Seg s : flows) s.bpm = Math.round(s.bpm * scale * 10f) / 10f;
+        for (DNote n : notes) {
+            for (Ev e : n.move) if (!Float.isNaN(e.flow)) e.flow = tidy(e.flow * scale);
+            float r = n.tailRate / scale;
+            n.tailRate = Math.abs(r - APPROACH) < 0.5f ? APPROACH : r;
+        }
+    }
+
+    /** @return {@code beats} without the rounding noise of single precision. */
+    private static float tidy(double beats) {
+        double r = Math.round(beats * 1000.0) / 1000.0;
+        return (float) (Math.abs(beats - r) < 1e-4 ? r : beats);
+    }
+
+    /**
+     * Turns {@code n}'s single fall, as {@link DNote#approach} just set it, into a flow fall: its number of beats is
+     * flow beats from here on.
+     */
     public void linkFlow(DNote n) {
-        if (!flowFall || n.move.size() != 1) return;
+        if (n.move.size() != 1) return;
         boolean tail = n.sustained() && autoTail(n);
         Ev e = n.move.get(0);
         e.flow = e.end - e.start;
         e.start = flowStart(n.judgement, e.flow);
+        n.tailRate = APPROACH;
         if (tail) setAutoTail(n);
+    }
+
+    /**
+     * Every single fall that ends on the line at its judgement counts flow beats (Kelvin 2026-12-22 「统一拍数不要了」):
+     * one that does not yet (read from a file, timed by hand) gets the number it falls for now, so nothing moves. Its
+     * tail follows too when it is at the suggested length or as fast as the fall.
+     */
+    private void linkFalls() {
+        for (DNote n : notes) {
+            if (!plainFall(n) || n.move.get(0).locked) continue;
+            Ev e = n.move.get(0);
+            e.flow = tidy((msOf(n.judgement) - msOf(e.start)) * flowAt(n.judgement) / 60000.0);
+            linkTail(n);
+        }
+    }
+
+    private void linkTail(DNote n) {
+        if (!n.sustained() || n.move.isEmpty()) return;
+        float was = n.tailRate, own = fallRate(n, n.move.get(0).flow);
+        for (float rate : new float[]{was, APPROACH, own}) {
+            if (Float.isNaN(rate)) continue;
+            n.tailRate = rate;
+            if (Math.abs(n.height - autoHeight(n)) < 1f) {
+                n.autoH = n.height;
+                return;
+            }
+        }
+        n.tailRate = APPROACH;
     }
 
     // ================================================================== 不跟判定线
@@ -939,7 +1104,7 @@ public final class Doc {
             boolean noteFlat = e.exp == 1f || e.from == e.to || e.end <= e.start;
             if (noteFlat && (lineFlat || le.exp == 1f)) {
                 out.add(still(e, le, inside, line, base, ref, sign, x0, x1, 1f));
-            } else if (lineFlat && Math.abs(x0 - e.start) < 1e-5f) {
+            } else if (lineFlat && (reversed(e.exp) ? Math.abs(x1 - e.end) : Math.abs(x0 - e.start)) < 1e-5f) {
                 out.add(still(e, le, inside, line, base, ref, sign, x0, x1, e.exp));
             } else {
                 float step = lineFlat || le.exp == 1f ? STILL_STEP_FALL : STILL_STEP;
@@ -956,8 +1121,8 @@ public final class Doc {
             if (!(e.start < r && e.end > a)) {
                 n.move.add(e);
             } else if (e.start < a) {
-                // the part before a keeps its own curve exactly
-                Ev l = new Ev(e.start, a, e.from, e.valueAt(a), e.exp);
+                // the part before a keeps its own curve (a reversed one the closest)
+                Ev l = new Ev(e.start, a, e.from, e.valueAt(a), e.headEase(a));
                 n.move.add(l);
             }
         }
@@ -996,70 +1161,29 @@ public final class Doc {
     }
 
     /**
-     * Run on every change: each flow fall ({@link Ev#flow}) starts that many flow beats before its
-     * judgement on the current tempo and flow BPM, and a tail still at its suggested length follows.
+     * Run on every change: each fall ({@link Ev#flow}, {@link #linkFalls}) starts its number of flow beats before
+     * its judgement on the current tempo and flow BPM, and a tail still at its suggested length follows.
      * @return how many falls moved
      */
     public int reflow() {
+        linkFalls();
         int moved = 0;
         for (DNote n : notes) {
             boolean linked = false;
             for (Ev e : n.move) {
-                if (Float.isNaN(e.flow)) continue;
+                if (Float.isNaN(e.flow) || e.locked) continue;
                 linked = true;
                 float a = flowStart(n.judgement, e.flow);
-                if (a != e.start || e.end != n.judgement) {
+                if (Math.abs(a - e.start) > 2e-4f || Math.abs(e.end - n.judgement) > 1e-4f) {
                     e.start = a;
                     e.end = n.judgement;
                     moved++;
                 }
             }
-            if (linked && flowFall && n.sustained() && !Float.isNaN(n.autoH)
-                && Math.abs(n.height - n.autoH) < 1f) setAutoTail(n);
+            if (linked && n.sustained() && !Float.isNaN(n.autoH) && Math.abs(n.height - n.autoH) < 1f
+                && Math.abs(n.height - autoHeight(n)) >= 0.01f) setAutoTail(n);
         }
         return moved;
-    }
-
-    /**
-     * Switches 统一拍数 / 统一流速 for the whole chart (the caller marks undo). To flow, a note whose
-     * movement is one relative fall onto the line (or none: the game's default approach) keeps its
-     * number of beats as flow beats; back, each flow fall keeps its number as plain beats. Their
-     * tails at a suggested length follow.
-     * @return how many notes changed
-     */
-    public int setFallBy(boolean flow) {
-        boolean[] tails = new boolean[notes.size()];
-        for (int i = 0; i < tails.length; i++) tails[i] = notes.get(i).sustained() && autoTail(notes.get(i));
-        flowFall = flow;
-        int changed = 0;
-        for (int i = 0; i < tails.length; i++) {
-            DNote n = notes.get(i);
-            boolean hit = false;
-            if (flow) {
-                // no movement = the game's default approach: written out so it can follow the flow
-                if (n.move.isEmpty() && !n.noApproach()) n.approach(Note.DEFAULT_APPROACH_BEATS, SPAWN, 1f);
-                Ev e = n.move.size() == 1 ? n.move.get(0) : null;
-                if (e != null && e.rel && Float.isNaN(e.flow) && Math.abs(e.end - n.judgement) < 1e-4f && e.to == 0f
-                    && e.start < e.end) {
-                    e.flow = n.judgement - e.start;
-                    hit = true;
-                }
-            } else {
-                for (Ev e : n.move) {
-                    if (Float.isNaN(e.flow)) continue;
-                    e.start = n.judgement - e.flow;
-                    e.end = n.judgement;
-                    e.flow = Float.NaN;
-                    hit = true;
-                }
-            }
-            if (hit) {
-                changed++;
-                if (tails[i]) setAutoTail(n);
-            }
-        }
-        reflow();
-        return changed;
     }
 
     public void sortLanes() {
@@ -1108,10 +1232,11 @@ public final class Doc {
         sortLanes();
     }
 
-    /** @return the last beat any note, curtain end or tempo change uses (0 for an empty chart). */
+    /** @return the last beat any note, veil or curtain end or tempo change uses (0 for an empty chart). */
     public float lastBeat() {
         float b = 0f;
         for (DNote n : notes) b = Math.max(b, n.end());
+        for (DVeil v : veils) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
         for (DVeil v : curtains) if (Float.isFinite(v.end)) b = Math.max(b, v.end);
         for (Seg s : bpms) b = Math.max(b, s.beat);
         return b;
@@ -1154,6 +1279,7 @@ public final class Doc {
      */
     public static void readRelFlags(Doc d, String text) {
         readFlags(d, text);
+        d.settleFlows();
         for (DNote n : d.notes) {
             for (List<Ev> list : java.util.Arrays.asList(n.move, n.rot, n.offEv, n.orbXEv, n.orbYEv, n.orbRadEv,
                 n.orbAngEv, n.alpha, n.heightEv, n.widthEv, n.waveEv)) {
@@ -1172,15 +1298,15 @@ public final class Doc {
         } catch (Exception e) {
             return;
         }
-        // a v6 file, and a "3.0" one (the chart file version since Kelvin 2026-12-11, as v6 inside), numbers its
-        // lanes from the centre line; the notes here carry the game's ids
+        // a v6 file and every later one numbers its lanes from the centre line; the notes here carry the game's ids
         com.badlogic.gdx.utils.JsonValue fv = root.get("format");
-        boolean v6 = fv != null && (fv.isString() ? fv.asString().trim().startsWith("3.") : fv.asFloat() >= 6f);
+        boolean v6 = fv != null && ChartFormatV5.centredLanes(fv.asString());
         // v5 keeps them under "editor", v4 at the top
         com.badlogic.gdx.utils.JsonValue ed = root.has("editor") ? root.get("editor") : root;
-        d.flowFall = "flow".equals(ed.getString("fallBy", ""));
+        boolean flow = "flow".equals(ed.getString("fallBy", ""));
         com.badlogic.gdx.utils.JsonValue fl = ed.get("flowBpmList");
-        if (fl != null && fl.isArray()) {
+        // without fallBy the file is from 统一拍数 (gone since 2026-12-22), where the list did nothing: not taken up
+        if (flow && fl != null && fl.isArray()) {
             for (com.badlogic.gdx.utils.JsonValue v = fl.child; v != null; v = v.next) {
                 float b = v.getFloat("beat", Float.NaN), bpm = v.getFloat("bpm", Float.NaN);
                 if (Float.isFinite(b) && bpm > 0f && bpm < 10000f) d.flows.add(new Seg(b, bpm));
@@ -1191,7 +1317,8 @@ public final class Doc {
         if (list == null) return;
         java.util.HashMap<String, java.util.ArrayDeque<DNote>> byKey = new java.util.HashMap<>();
         for (DNote n : d.notes) {
-            byKey.computeIfAbsent(noteKey(n.type.json, n.line.json, n.inLane() ? d.lanePos(n) : 0f, n.judgement),
+            byKey.computeIfAbsent(noteKey(n.type.json, n.line.json, !n.inLane() ? 0f
+                : Float.isNaN(n.writtenAt) ? d.lanePos(n) : n.writtenAt, n.judgement),
                 k -> new java.util.ArrayDeque<>()).add(n);
         }
         for (com.badlogic.gdx.utils.JsonValue v = list.child; v != null; v = v.next) {
@@ -1203,7 +1330,7 @@ public final class Doc {
             // v4 names, else v5 (a v5 note without positionEvents falls by default, relative)
             markRel(v.has("MovementEvents") ? v.get("MovementEvents") : v.get("positionEvents"), n.move);
             markRel(v.has("RotationEvents") ? v.get("RotationEvents") : v.get("rotationEvents"), n.rot);
-            markRel(v.get("offsetXEvents"), n.offEv);
+            markRel(v.get("laneEvents"), n.offEv);
             markRel(v.get("orbitXEvents"), n.orbXEv);
             markRel(v.get("orbitYEvents"), n.orbYEv);
             markRel(v.get("orbitRadiusEvents"), n.orbRadEv);
@@ -1214,7 +1341,7 @@ public final class Doc {
         for (DNote n : d.notes) {
             boolean linked = false;
             for (Ev e : n.move) linked |= !Float.isNaN(e.flow);
-            if (linked && d.flowFall && n.sustained() && Math.abs(n.height - d.autoHeight(n)) < 1f) n.autoH = n.height;
+            if (linked) d.linkTail(n);
         }
     }
 
@@ -1255,7 +1382,7 @@ public final class Doc {
                 best = n;
                 break;
             }
-            float dd = Math.abs(n.seaX - x);
+            float dd = Math.abs((Float.isNaN(n.writtenAt) ? n.seaX : n.writtenAt) - x);
             if (dd < bestD) {
                 best = n;
                 bestD = dd;
@@ -1277,8 +1404,10 @@ public final class Doc {
         for (com.badlogic.gdx.utils.JsonValue e = arr.child; e != null && i < list.size(); e = e.next, i++) {
             com.badlogic.gdx.utils.JsonValue r = e.get("rel");
             if (r != null && r.isBoolean()) list.get(i).rel = r.asBoolean();
+            com.badlogic.gdx.utils.JsonValue lk = e.get("lock");
+            if (lk != null && lk.isBoolean() && lk.asBoolean()) list.get(i).locked = true;
             float fb = e.getFloat("flow", Float.NaN);
-            if (fb > 0f && fb < 1000f) list.get(i).flow = fb;
+            if (fb > 0f && fb < 1000f && !list.get(i).locked) list.get(i).flow = fb;
         }
     }
 
@@ -1354,7 +1483,7 @@ public final class Doc {
             x.pivotX = n.pivotX();
             x.pivotY = n.pivotY();
             x.waveSpeed = n.waveSpeed();
-            x.offsetX = n.offsetX();
+            x.writtenAt = n.writtenAt();
             read(n.movementEvents(), x.move);
             // a v5 file leaves the default fall out; the editor keeps it as an event, as a v4 file wrote it
             if (c.sourceFormat() >= 5 && x.move.isEmpty() && n.usesDefaultApproach()) {
@@ -1405,6 +1534,7 @@ public final class Doc {
             key.bound = tide.uid;
             key.seaX = n.x();
         }
+        for (Veil v : c.veils()) d.veils.add(readVeil(v));
         for (Veil v : c.curtains()) {
             DVeil x = readVeil(v);
             x.blur = v.blur();
@@ -1415,7 +1545,7 @@ public final class Doc {
         return d;
     }
 
-    /** One curtain of the game's chart as the editor keeps it (its blur is read by the caller). */
+    /** One veil or curtain of the game's chart as the editor keeps it (a curtain's blur is read by the caller). */
     private static DVeil readVeil(Veil v) {
         DVeil x = new DVeil();
         x.polygon = v.shape() == Veil.Shape.POLYGON;
@@ -1531,13 +1661,15 @@ public final class Doc {
             }
             b.append("],\n");
         }
-        if (flowFall) b.append("  \"fallBy\": \"flow\",\n");
-        if (!flows.isEmpty()) {
+        // the default is written out where it is not the song's tempo: older editors and settleFlows() read it back
+        if (!flows.isEmpty() || !flowIsTempo()) {
+            ArrayList<Seg> fl = flows.isEmpty() ? defaultFlows() : flows;
+            b.append("  \"fallBy\": \"flow\",\n");
             b.append("  \"flowBpmList\": [");
-            for (int i = 0; i < flows.size(); i++) {
+            for (int i = 0; i < fl.size(); i++) {
                 if (i > 0) b.append(", ");
-                b.append("{ \"beat\": ").append(num(flows.get(i).beat)).append(", \"bpm\": ")
-                    .append(num(flows.get(i).bpm)).append(" }");
+                b.append("{ \"beat\": ").append(num(fl.get(i).beat)).append(", \"bpm\": ")
+                    .append(num(fl.get(i).bpm)).append(" }");
             }
             b.append("],\n");
         }
@@ -1628,6 +1760,14 @@ public final class Doc {
         nodes(b, "lowerNodes", lowerNodes);
         b.append("\n  }");
         // only when there are some, after LineEvents (ChartMapper.write does the same)
+        if (!veils.isEmpty()) {
+            b.append(",\n  \"veils\": [\n");
+            for (int i = 0; i < veils.size(); i++) {
+                veil(b, veils.get(i));
+                b.append(i + 1 < veils.size() ? ",\n" : "\n");
+            }
+            b.append("  ]");
+        }
         if (!curtains.isEmpty()) {
             b.append(",\n  \"curtains\": [\n");
             for (int i = 0; i < curtains.size(); i++) {
@@ -1642,7 +1782,7 @@ public final class Doc {
 
     /** §11.12: the shape, radius or points, the centre; angle, opacity, times and events only when used. */
     /** A curtain: a veil's keys, then its blur when not the default and its blur events when it has some. */
-    private static void curtain(StringBuilder b, DVeil v) {
+    private void curtain(StringBuilder b, DVeil v) {
         veil(b, v);
         b.setLength(b.length() - 2); // reopen the object veil() closed with " }"
         if (v.blur != Veil.DEFAULT_BLUR) b.append(", \"blur\": ").append(num(v.blur));
@@ -1650,7 +1790,7 @@ public final class Doc {
         b.append(" }");
     }
 
-    private static void veil(StringBuilder b, DVeil v) {
+    private void veil(StringBuilder b, DVeil v) {
         b.append("    { \"shape\": \"").append((v.polygon ? Veil.Shape.POLYGON : Veil.Shape.CIRCLE).json)
             .append('"');
         if (v.polygon) {
@@ -1688,6 +1828,73 @@ public final class Doc {
         if (!betweenable(n.type) || n.frac <= 0f || i < 0 || i + 1 >= lanes.size()) return n.lane;
         // to 4 decimals, so −1 + 0.3 × 2 writes −0.4, not −0.39999998
         return Math.round((n.lane + Math.min(1f, n.frac) * (lanes.get(i + 1).id - n.lane)) * 1e4f) / 1e4f;
+    }
+
+    /**
+     * @return where note {@code n} is without its 轨道 events, in units from the centre line: the lane it is judged in,
+     *         its x on a 浪花, or a 浪花's middle
+     */
+    float home(DNote n) {
+        if (n == null) return 0f;
+        if (n.type.inLane()) {
+            return n.bound != 0 ? n.seaX : EditorScreen.CELL * EditorScreen.posShow(this, n.lane,
+                betweenable(n.type) ? n.frac : 0f);
+        }
+        return n.spanned() ? n.spanX : 0f;
+    }
+
+    private static float laneNumber(float units) {
+        return (float) (Math.round(units / (double) EditorScreen.CELL * 1e5) / 1e5);
+    }
+
+    /** Puts key {@code n} at lane number {@code shown} (−3.5 … 3.5), which lies between the first lane and the last. */
+    private void putLane(DNote n, float shown) {
+        float pos = EditorScreen.laneRaw(shown);
+        int i = 0;
+        while (i + 1 < lanes.size() && lanes.get(i + 1).id <= pos + 1e-5f) i++;
+        n.lane = lanes.get(i).id;
+        n.frac = i + 1 < lanes.size() ? Math.max(0f, (pos - n.lane) / (lanes.get(i + 1).id - n.lane)) : 0f;
+    }
+
+    /**
+     * A key's lane is the one it is in at its beat (Kelvin 2026-12-25: 「判定时间的时候在第几轨就是在第几轨判定」):
+     * moves each key there and counts its 轨道 events from it, as the game does when it reads the chart
+     * ({@link LaneCurve}). Nothing moves on screen. A key judged off the lanes goes to the nearest one.
+     */
+    public void settleLanes() {
+        if (lanes.isEmpty()) return;
+        Boolean alike = null;
+        for (DNote n : notes) {
+            if (n.offEv.isEmpty() || n.canSpan()) continue;
+            float at = n.laneMove(n.judgement);
+            if (Math.abs(at) < 0.02f) continue;
+            if (n.fake) {                                       // drawn only: it stays where lanes differ
+                if (alike == null) alike = lanesAlike();
+                if (!alike) continue;
+            }
+            float was = home(n);
+            if (n.bound != 0) {
+                n.seaX += at;
+            } else {
+                float lo = EditorScreen.laneShow(lanes.get(0).id);
+                float hi = EditorScreen.laneShow(lanes.get(lanes.size() - 1).id);
+                float to = LaneCurve.tidy(Math.max(lo, Math.min(hi, (was + at) / EditorScreen.CELL)));
+                if (Math.abs(to - was / EditorScreen.CELL) < 1e-4f) continue;
+                putLane(n, to);
+            }
+            float by = home(n) - was;
+            for (Ev e : n.offEv) {
+                e.from -= by;
+                e.to -= by;
+            }
+        }
+    }
+
+    /** @return true when every lane is as wide and as high as the others all the time ({@link LaneCurve}). */
+    private boolean lanesAlike() {
+        if (laneScale != 1f || !laneScaleEv.isEmpty()) return false;
+        for (DLane l : lanes) if (!l.plain()) return false;
+        return true;
     }
 
     /** @return true for the types that can be bound to a 浪花 (水滴, 水流, Drag). */
@@ -1774,15 +1981,15 @@ public final class Doc {
         if (on != null) b.append(", \"x\": ").append(num(n.seaX)).append(", \"on\": ").append(on);
         else if (n.type.inLane()) b.append(", \"lane\": ").append(num(lanePos(n)));
         if (own != null) b.append(", \"bind\": ").append(own);
-        // a length curve gives a 浪花 across the window a length: the default, two screens
-        boolean span = n.spanned() || n.canSpan() && !n.widthEv.isEmpty();
+        // a length curve or 轨道 events give a 浪花 across the window a length (the game slides only a 浪花 with one,
+        // game 8.16): the default, two screens
+        boolean span = n.spanned() || n.canSpan() && (!n.widthEv.isEmpty() || !n.offEv.isEmpty());
         if (span) b.append(", \"x\": ").append(num(n.spanX)).append(", \"width\": ")
             .append(num(n.spanned() ? n.spanW : DNote.DEFAULT_SPAN));
         b.append(", \"judgement\": ").append(num(n.judgement));
         boolean sus = n.sustained();
         if (sus) {
-            float dur = n.duration > 0f ? n.duration : 0.25f;
-            b.append(", \"duration\": ").append(num(dur));
+            b.append(", \"duration\": ").append(num(Math.max(0f, n.duration)));
             b.append(", \"height\": ").append(num(Math.max(0f, n.height)));
         }
         b.append(", \"appearance\": ").append(num(appearanceOf(n)));
@@ -1791,14 +1998,20 @@ public final class Doc {
             .append(num(n.pivotY)).append(']');
         // only on a TIDE, a TIDE STREAM or their mines and only when moving (ChartFormatV5 does the same)
         if (!n.inLane() && n.waveSpeed != 0f) b.append(", \"waveSpeed\": ").append(num(n.waveSpeed));
-        if (n.slides() && n.offsetX != 0f) b.append(", \"offsetX\": ").append(num(n.offsetX));
         b.append(", \"MovementEvents\": ");
         events(b, n.move, "Movement", n);
         b.append(", \"RotationEvents\": ");
         events(b, n.rot, "Rotation");
         if (n.slides() && !n.offEv.isEmpty()) {
-            b.append(", \"offsetXEvents\": ");
-            events(b, n.offEv, "OffsetX");
+            float home = home(n);                               // real lane numbers (CHART_FORMAT §3)
+            ArrayList<Ev> at = new ArrayList<>();
+            for (Ev e : n.offEv) {
+                Ev x = e.copy();
+                x.from = laneNumber(e.from + home);
+                x.to = laneNumber(e.to + home);
+                at.add(x);
+            }
+            events(b.append(", \"laneEvents\": "), at, "Lane");
         }
         if (span && !n.widthEv.isEmpty()) events(b.append(", \"widthEvents\": "), n.widthEv, "Width");
         if (!n.inLane() && !n.waveEv.isEmpty()) events(b.append(", \"waveSpeedEvents\": "), n.waveEv, "WaveSpeed");
@@ -1901,12 +2114,15 @@ public final class Doc {
             : n.judgement - Note.DEFAULT_APPROACH_BEATS;
     }
 
-    private static void events(StringBuilder b, List<Ev> list, String type) {
+    private void events(StringBuilder b, List<Ev> list, String type) {
         events(b, list, type, null);
     }
 
     /** Writes an event list; {@code fallOf} (movement only) marks its absolute default falls {@code "rel": false}. */
-    private static void events(StringBuilder b, List<Ev> list, String type, DNote fallOf) {
+    private void events(StringBuilder b, List<Ev> list, String type, DNote fallOf) {
+        // on the song's own tempo a single fall is not marked: read back, it is the same fall (linkFalls)
+        boolean plain = fallOf != null && flows.isEmpty() && flowIsTempo() && list.size() == 1 && list.get(0).to == 0f
+            && Math.abs(list.get(0).end - fallOf.judgement) < 1e-4f;
         if (list.isEmpty()) {
             b.append("[]");
             return;
@@ -1921,7 +2137,8 @@ public final class Doc {
                 .append(", \"exponent\": ").append(num(e.exp));
             if (e.rel) b.append(", \"rel\": true");
             else if (fallOf != null && fallOf.defaultFall(e)) b.append(", \"rel\": false");
-            if (Float.isFinite(e.flow)) b.append(", \"flow\": ").append(num(e.flow));
+            if (Float.isFinite(e.flow) && !plain) b.append(", \"flow\": ").append(num(e.flow));
+            if (e.locked) b.append(", \"lock\": true");
             b.append(" }");
         }
         b.append(']');
@@ -1995,8 +2212,9 @@ public final class Doc {
         for (Ev e : src) dst.add(e.copy());
     }
 
-    private static void shiftAll(List<Ev> list, float db) {
+    private static void shiftAll(List<Ev> list, float db, boolean all) {
         for (Ev e : list) {
+            if (e.locked && !all) continue;
             e.start += db;
             e.end += db;
         }

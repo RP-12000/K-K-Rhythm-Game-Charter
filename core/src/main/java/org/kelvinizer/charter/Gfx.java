@@ -32,7 +32,7 @@ public final class Gfx implements Disposable {
     /**
      * The phone layout (Kelvin 2026-12-18: 「强行把移动端兼容电脑版本的制谱器会导致按键过小」): a touch screen too
      * small for the tablet's 写谱 layout. The editor is then drawn on a canvas 390 high and as wide as the screen
-     * (about one unit a dp), with its own bars and rails ({@code EditorScreen.PHONE}).
+     * (about one unit a dp), with its own bars and rails ({@link EditorScreen}).
      */
     public static boolean PHONE;
     /** The phone editor's canvas height. */
@@ -242,8 +242,11 @@ public final class Gfx implements Disposable {
             p.magFilter = Texture.TextureFilter.Linear;
             p.characters = FreeTypeFontGenerator.DEFAULT_CHARS;
             f = gen.generateFont(p);
-            f.getData().setScale(1f / fontScale);
-            f.setUseIntegerPositions(fontScale == 1f);
+            // read the scale again: on a Mate 9 a float kept across the native call above came back broken
+            float made = this.fontScale * zoom, k = 1f / made;
+            if (!(k > 0f && k <= 1f)) k = size / (float) p.size;
+            f.getData().setScale(k);
+            f.setUseIntegerPositions(made == 1f);
             f.setFixedWidthGlyphs("0123456789");
             fonts.put(key, f);
         }

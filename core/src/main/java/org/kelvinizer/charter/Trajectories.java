@@ -4,6 +4,7 @@ import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.files.FileHandle;
 import com.badlogic.gdx.utils.JsonReader;
 import com.badlogic.gdx.utils.JsonValue;
+import org.kelvinizer.elements.Events;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -64,7 +65,7 @@ final class Trajectories {
                     s.end = e.getFloat("end", s.start);
                     s.from = e.getFloat("from", 0f);
                     s.to = e.getFloat("to", s.from);
-                    s.exp = e.getFloat("exp", 1f);
+                    s.exp = Events.modernEase(e.getFloat("exp", 1f));
                     t.segs.add(s);
                 }
                 if (!t.segs.isEmpty()) all.add(t);
@@ -97,8 +98,12 @@ final class Trajectories {
         return s.endsWith(".") ? s.substring(0, s.length() - 1) : s;
     }
 
-    /** Saves events {@code lo} … {@code hi} of {@code list} as template {@code name}. */
-    static T add(String name, List<Doc.Ev> list, int lo, int hi) {
+    /**
+     * Saves events {@code lo} … {@code hi} of {@code list} as template {@code name}; {@code down}: values shown down
+     * positive (a 天线 lane's height, {@link Chan#scale}), saved the way they show.
+     */
+    static T add(String name, List<Doc.Ev> list, int lo, int hi, boolean down) {
+        float dir = down ? -1f : 1f;
         all();
         T t = new T();
         t.name = name;
@@ -108,8 +113,8 @@ final class Trajectories {
             Seg s = new Seg();
             s.start = e.start - first.start;
             s.end = e.end - first.start;
-            s.from = e.from - first.from;
-            s.to = e.to - first.from;
+            s.from = dir * (e.from - first.from);
+            s.to = dir * (e.to - first.from);
             s.exp = e.exp;
             t.segs.add(s);
         }
@@ -126,9 +131,12 @@ final class Trajectories {
 
     /**
      * Puts template {@code t} into {@code list} from beat {@code at}, starting from value {@code v0}: events inside its
-     * span go, the ones across its ends are cut there. @return the new events, in order
+     * span go, the ones across its ends are cut there; {@code down} as in {@link #add}.
+     *
+     * @return the new events, in order
      */
-    static List<Doc.Ev> apply(T t, List<Doc.Ev> list, float at, float v0) {
+    static List<Doc.Ev> apply(T t, List<Doc.Ev> list, float at, float v0, boolean down) {
+        float dir = down ? -1f : 1f;
         float end = at + t.length();
         ArrayList<Doc.Ev> keep = new ArrayList<>();
         for (Doc.Ev e : list) {
@@ -151,7 +159,7 @@ final class Trajectories {
         }
         ArrayList<Doc.Ev> made = new ArrayList<>();
         for (Seg s : t.segs) {
-            Doc.Ev e = new Doc.Ev(at + s.start, at + s.end, v0 + s.from, v0 + s.to, s.exp);
+            Doc.Ev e = new Doc.Ev(at + s.start, at + s.end, v0 + dir * s.from, v0 + dir * s.to, s.exp);
             made.add(e);
             keep.add(e);
         }

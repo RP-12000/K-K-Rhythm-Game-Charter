@@ -52,6 +52,8 @@ public final class CharterPreview {
     private final NoteRenderer notes;
     private final TrailRenderer trails;
     private final TideWash wash;
+    /** The veils (漩涡): over the field and notes, beneath the curtains. */
+    private final VeilRenderer veils;
     /** The curtains (水帘): drawn last by {@link #drawCurtains}, blurring everything under them. */
     private final VeilRenderer curtains;
     private boolean curtained;
@@ -106,7 +108,9 @@ public final class CharterPreview {
         notes = new NoteRenderer(draw);
         trails = new TrailRenderer(notes);
         wash = new TideWash(draw, field);
-        curtains = new VeilRenderer(draw);
+        wash.follow(notes);
+        veils = new VeilRenderer(draw);
+        curtains = new VeilRenderer(draw, true);
         fx = new HitFx(draw);
         areas = new JudgeAreas(draw);
         feedback = new FeedbackLayer(draw);
@@ -247,8 +251,14 @@ public final class CharterPreview {
             else if (line != null) bead(line);
         } else if (ev.type == GameEvent.HOLD_END && ev.has(GameEvent.FLAG_COMPLETED)
             && ev.has(GameEvent.FLAG_TIDE_STREAM)) {
-            wash.complete(line, ev.judgement == Judgement.RESONANCE, runTime);
+            complete(line);
         }
+    }
+
+    /** The end wash of a completed TIDE STREAM, along the stream itself (as GameplayScreen, §8.125). */
+    private void complete(Line line) {
+        wash.complete(line, ev.judgement == Judgement.RESONANCE, runTime, engine,
+            ev.note >= 0 ? engine.chart().note(ev.note) : null);
     }
 
     /**
@@ -328,7 +338,7 @@ public final class CharterPreview {
                     fx.release(based ? basePt[0] : ex, based ? basePt[1] : ly, ev.judgement, 1f, sky);
                 }
                 if (completed) {
-                    if (tide) wash.complete(line, ev.judgement == Judgement.RESONANCE, runTime);
+                    if (tide) complete(line);
                 } else {
                     fx.lost(ex, sky ? ly - 120f : ly + 120f, 1f);
                     field.flash(line, ev.lane, false, runTime);
@@ -420,7 +430,7 @@ public final class CharterPreview {
     }
 
     /**
-     * Draws the field and notes in world coordinates (the 1920 × 1200 frame, y from −60 to 1140) with
+     * Draws the field, notes and veils in world coordinates (the 1920 × 1200 frame, y from −60 to 1140) with
      * {@code batch}, which must be begun with the projection already set (DESIGN §5.1 order); live, also the HUD
      * beneath the notes and the hit effects ({@link #drawCorners} draws the rest of the HUD).
      *
@@ -438,20 +448,39 @@ public final class CharterPreview {
         float fade = showAreas && !running() ? JudgeAreas.FIELD_FADE : 1f;
         field.drawUnder(engine, zoneK / fade, intro() * fade);
         wash.draw(engine);
+        // the veils cover the field and notes, beneath the hit effects; live, the HUD beneath the notes stays above the
+        // most prominent veil: drawn outside it here, inside it again after the veils (GameplayScreen.drawVeils)
+        boolean veiled = veils.prepare(engine.veils(), engine.visualBeat(), runTime, 1f);
         curtained = curtains.prepare(engine.curtains(), engine.visualBeat(), runTime, 1f);
+        boolean clipped = live && veiled && veils.clipBegin(batch, false);
         if (live) {
             hud.drawUnder(batch, hudT(), runTime, true);
             text.start(batch);
             hud.setCentreCover(running() ? run.bannerCover(engine.judgeMs(), runEndMs) : 0f);
             hud.drawUnderText(text, engine, runTime, true);
             feedback.drawText(text, fonts, runTime);
-            text.replay();
+            if (clipped) {
+                text.replayKeep();
+                veils.clipEnd(batch);
+            } else {
+                text.replay();
+            }
         }
         if (showAreas && !running()) areas.draw(engine, batch); // under the lines and keys, which stay as they are
         field.drawLines(engine, runTime, running() ? introT : 1f);
         notes.drawBands(engine, runTime);
         trails.draw(engine);
         notes.draw(engine, runTime);
+        if (veiled) {
+            LaneLayout lay = engine.layout();
+            veils.draw(batch, engine.lineY(Line.LOWER), field.strokeHalf(Line.LOWER, runTime),
+                engine.lineY(Line.UPPER), field.strokeHalf(Line.UPPER, runTime), lay.windowLeft(), lay.windowRight());
+            if (clipped && veils.clipBegin(batch, true)) {
+                hud.drawUnder(batch, hudT(), runTime, true);
+                text.replay();
+                veils.clipEnd(batch);
+            }
+        }
         if (running()) run.drawBannerScrim(engine.judgeMs(), runEndMs); // over the notes (GameplayScreen)
         int src = batch.getBlendSrcFunc();
         int dst = batch.getBlendDstFunc();
@@ -596,6 +625,7 @@ public final class CharterPreview {
     /** Frees the HUD's fonts, the hit effects and the curtains' buffers (the rest uses the shared {@link Draw}). */
     public void dispose() {
         fx.dispose();
+        veils.dispose();
         curtains.dispose();
         fonts.dispose();
     }

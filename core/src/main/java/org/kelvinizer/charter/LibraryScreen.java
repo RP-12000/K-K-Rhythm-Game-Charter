@@ -11,6 +11,7 @@ import org.kelvinizer.ui.Theme;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Locale;
 
@@ -19,8 +20,10 @@ import java.util.Locale;
  * The library screen: the song list on the left; on the right the selected song's
  * jacket, texts, tempo, a 20-second listen, its four difficulty files (create missing ones,
  * optionally as a copy) and the edit / open folder / delete buttons. Importing an audio file
- * creates a new song folder. 练习谱 (practice songs and the tutorial) are listed under their own heading below the
- * singles. A picked jacket opens {@link JacketCrop} (its 16:9 area and circle).
+ * creates a new song folder. Above the list: search, which difficulty is written or missing, and the order
+ * (Kelvin 2026-12-22); they stay as they are until the Charter is closed.
+ * 练习谱 (practice songs and the tutorial) are listed under their own heading below the singles. A picked jacket
+ * opens {@link JacketCrop} (its 16:9 area and circle).
  */
 final class LibraryScreen implements CharterApp.View {
     /** The song list and the details panel (narrower on a tablet's 1344 × 840, see {@link Gfx#TABLET}). */
@@ -28,7 +31,8 @@ final class LibraryScreen implements CharterApp.View {
     /** A phone: the 390-high canvas with its own compact layout ({@link #phoneFrame}). */
     private static final boolean PHONE = Gfx.PHONE;
     private static final float P_TOP = 44f, P_LW = 300f, P_ROW = 56f;
-    private static final float LX = TAB ? 16f : 40f, LW = TAB ? 560f : 920f, LTOP = TAB ? 72f : 92f, ROW = 86f,
+    private static final float LX = TAB ? 16f : 40f, LW = TAB ? 560f : 920f, LTOP = TAB ? 72f : 92f,
+        BARH = TAB ? 38f : 34f, LIST = LTOP + BARH + (TAB ? 8f : 12f), ROW = 86f,
         HEAD = 44f, RX = TAB ? 592f : 1000f, RW = TAB ? 736f : 880f, RB = Gfx.H - (TAB ? 16f : 40f);
     /** A finger dragging the song list (tablet): where it went down and the scroll then; NaN = none. */
     private float dragY = Float.NaN, dragScroll;
@@ -43,7 +47,21 @@ final class LibraryScreen implements CharterApp.View {
     private final Library lib;
     private Library.Song sel;
     private Difficulty diff;
-    private String query = "";
+    private static final SongSearch search = new SongSearch("search", "搜索曲名、曲师、画师");
+    private static final String[] FILTERS = new String[1 + 2 * Difficulty.count()];
+    private static final String[] SORTS = {"默认顺序", "曲名", "最近修改", "定数从高到低", "定数从低到高", "BPM 从高到低", "BPM 从低到高"};
+    static {
+        FILTERS[0] = "全部歌曲";
+        for (int i = 0; i < Difficulty.count(); i++) {
+            FILTERS[1 + i] = "写了 " + Gfx.diffName(Difficulty.byOrdinal(i));
+            FILTERS[1 + Difficulty.count() + i] = "没写 " + Gfx.diffName(Difficulty.byOrdinal(i));
+        }
+    }
+
+    /** Indices into FILTERS (0 = all, then the written difficulties, then the missing ones) and SORTS. */
+    private static int filter, sort;
+    /** When each song's newest chart file was written, looked up once per visit. */
+    private final HashMap<String, Long> changed = new HashMap<>();
     private float scroll;
     private final Playback listen;
     private Library.Song listening;
@@ -80,13 +98,55 @@ final class LibraryScreen implements CharterApp.View {
 
     private ArrayList<Library.Song> visible() {
         ArrayList<Library.Song> out = new ArrayList<>();
-        String q = query.trim().toLowerCase(Locale.ROOT);
+        int n = Difficulty.count(), d = filter == 0 ? -1 : (filter - 1) % n;
         for (Library.Song s : lib.songs) {
-            if (q.isEmpty() || s.name().toLowerCase(Locale.ROOT).contains(q)
-                || s.artist.toLowerCase(Locale.ROOT).contains(q)
-                || s.id.toLowerCase(Locale.ROOT).contains(q)) out.add(s);
+            if (d >= 0 && written(s.diffs[d]) != filter <= n) continue;
+            if (search.finds(s.name(), s.artist, s.illustrator, s.id)) out.add(s);
         }
+        if (sort == 0) return out;
+        Comparator<Library.Song> by = sort == 1 ? (a, b) -> a.name().compareToIgnoreCase(b.name())
+            : Comparator.comparingDouble(s -> key(s, d));
+        out.sort(Comparator.<Library.Song, Boolean>comparing(s -> s.practice).thenComparing(by));   // 练习谱 stay last
         return out;
+    }
+
+    /** What the list is sorted by, smallest first; a song without the value comes last. */
+    private double key(Library.Song s, int d) {
+        if (sort == 2) return -changed.computeIfAbsent(s.id, id -> {
+            long t = 0L;
+            for (Library.Diff f : s.diffs) if (f.exists()) t = Math.max(t, f.file.lastModified());
+            return t;
+        });
+        double v = s.bpm;
+        if (sort < 5) {                                     // the filter's difficulty, else the song's hardest
+            v = 0.0;
+            for (int i = 0; i < s.diffs.length; i++) {
+                if ((d < 0 || d == i) && written(s.diffs[i])) v = Math.max(v, parseBpm(s.diffs[i].constant));
+            }
+        }
+        return !(v > 0.0) ? Double.MAX_VALUE : sort == 3 || sort == 5 ? -v : v;
+    }
+
+    /** @return whether a difficulty has any notes; one still being counted passes */
+    private static boolean written(Library.Diff f) {
+        return f.exists() && f.notes != 0;
+    }
+
+    /** Shows every song again, so that a new one is in the list. */
+    private static void showAll() {
+        search.query = "";
+        filter = 0;
+    }
+
+    /** The two dropdowns above the list, each {@code w} wide. */
+    private void filters(float x, float y, float w, float h) {
+        filter = im.dropdown("lib-filter", x, y, w, h, FILTERS[filter], FILTERS, filter);
+        sort = im.dropdown("lib-sort", x + w + 6f, y, w, h, SORTS[sort], SORTS, sort);
+    }
+
+    private String nothing() {
+        return search.query.isEmpty() ? "没有「" + FILTERS[filter] + "」的歌" : "没有符合「" + search.query + "」的歌"
+            + (filter == 0 ? "" : "（只看" + FILTERS[filter] + "）");
     }
 
     private static Texture jacket(Library.Song s) {
@@ -147,39 +207,56 @@ final class LibraryScreen implements CharterApp.View {
         float x = 16f;
         for (char c : "K&K CHARTER".toCharArray()) x += g.text(String.valueOf(c), x, 28f, 16, Gfx.INK1) + 4f;
         x += g.text(CharterApp.VERSION, x + 4f, 28f, 12, Gfx.INK3) + 4f;   // Kelvin 2026-12-17: 显示版本号
-        float qx = Gfx.W - 542f, ix = Gfx.W - 228f, pw = TAB ? 150f : 190f, px = qx - 12f - pw;
-        g.text(g.fit("曲库 · " + lib.label(), 12, Math.min(TAB ? qx - x - 40f : 1100f, px - x - 40f)), x + 14f, 28f, 12,
+        float ix = Gfx.W - 228f, pw = TAB ? 150f : 190f, px = ix - 12f - pw;
+        float nx = nickButton(px - 12f, TAB ? 9f : 11f, TAB ? 240f : 320f, TAB ? 38f : 34f);
+        g.text(g.fit("曲库 · " + lib.label(), 12, nx - x - 40f), x + 14f, 28f, 12,
             Gfx.INK3);
         if (im.button("pack", px, TAB ? 9f : 11f, pw, TAB ? 38f : 34f, TAB ? "导入谱面 zip" : "导入谱面（zip / 文件夹）",
             Im.NORMAL, 14)) {
             importPack();
         }
-        String q = im.field("search", qx, TAB ? 11f : 13f, 300f, TAB ? 34f : 30f, query, "", false);
-        if (q != null) query = q;
-        if (query.isEmpty() && !im.textFocus()) g.text("搜索", qx + 12f, 28f, 13, Gfx.INK3);
         if (im.button("import", ix, TAB ? 9f : 11f, 212f, TAB ? 38f : 34f, "+ 导入音频（mp3 / wav）", Im.PRIMARY, 14)) {
             importAudio();
         }
     }
 
+    /**
+     * 这台设备的昵称，点开登录页来改（Kelvin 2026-12-22）。The device's nickname, right-aligned at {@code right}: a click
+     * opens the login page to change it ({@link LoginScreen}).
+     *
+     * @return the button's left edge
+     */
+    private float nickButton(float right, float y, float maxW, float h) {
+        float hw = 72f;                                     // 谱面库 beside it: what the others uploaded, to 拉取
+        if (im.button("hub", right - hw, y, hw, h, "谱面库", Im.NORMAL, 13)) app.show(new HubScreen(app, sel));
+        right -= hw + 8f;
+        maxW -= hw + 8f;
+        String n = LoginScreen.nickname(), t = g.fit(n.isEmpty() ? "填昵称" : "昵称 · " + n, 13, maxW - 24f);
+        float w = g.width(t, 13) + 24f;
+        if (im.button("nick", right - w, y, w, h, t, Im.NORMAL, 13)) app.show(new LoginScreen(app, false, sel));
+        return right - w;
+    }
+
     private void songList(ArrayList<Library.Song> list) {
-        float viewH = Gfx.H - LTOP;
-        if (im.hover(LX, 60f, LW, Gfx.H - 60f) && im.wheel != 0f) scroll += im.wheel * 60f;
+        float viewH = Gfx.H - LIST, top = LIST - 4f, dw = TAB ? 130f : 150f;
+        search.draw(im, g, LX, LTOP, LW - 2f * dw - 12f, BARH);
+        filters(LX + LW - 2f * dw - 6f, LTOP, dw, BARH);
+        if (im.hover(LX, top, LW, Gfx.H - top) && im.wheel != 0f) scroll += im.wheel * 60f;
         int head = list.size();                             // index of the first 练习谱 row (Kelvin 2026-11-02)
         for (int i = 0; i < list.size() && head == list.size(); i++) if (list.get(i).practice) head = i;
         float extra = head < list.size() ? HEAD : 0f;
         scroll = Math.max(0f, Math.min(scroll, Math.max(0f, list.size() * ROW + extra + 20f - viewH)));
-        if (TAB) dragList(LX, 60f, LW);
-        im.pushClip(LX - 4f, 60f, LW + 8f, Gfx.H - 60f);
+        if (TAB) dragList(LX, top, LW);
+        im.pushClip(LX - 4f, top, LW + 8f, Gfx.H - top);
         if (extra > 0f) {
-            float hy = LTOP + head * ROW - scroll;
+            float hy = LIST + head * ROW - scroll;
             g.text("练习谱", LX + 4f, hy + 20f, 15, Gfx.INK2);
             g.rect(LX + 70f, hy + 19f, LW - 74f, 1f, Gfx.LINE);
         }
         for (int i = 0; i < list.size(); i++) {
             Library.Song s = list.get(i);
-            float y = LTOP + i * ROW + (i >= head ? extra : 0f) - scroll;
-            if (y > Gfx.H || y + 78f < 60f) continue;
+            float y = LIST + i * ROW + (i >= head ? extra : 0f) - scroll;
+            if (y > Gfx.H || y + 78f < top) continue;
             boolean on = s == sel;
             boolean hv = im.hover(LX, y, LW, 78f);
             g.box(LX, y, LW, 78f, 8f, on ? Gfx.ITEM_ON : hv ? Gfx.BTN : Gfx.ITEM, on ? Gfx.GND : Gfx.ITEM_LINE);
@@ -200,7 +277,7 @@ final class LibraryScreen implements CharterApp.View {
                 choose(s);
             }
         }
-        if (list.isEmpty() && !lib.songs.isEmpty()) g.text("没有符合「" + query + "」的歌", LX + 20f, LTOP + 30f, 14, Gfx.INK3);
+        if (list.isEmpty() && !lib.songs.isEmpty()) g.text(nothing(), LX + 20f, LIST + 30f, 14, Gfx.INK3);
         im.popClip();
     }
 
@@ -287,10 +364,10 @@ final class LibraryScreen implements CharterApp.View {
         }
     }
 
-    /** Asks before moving the song's folder to the trash folder (the tutorial and the main line's songs stay). */
+    /** Asks before moving the song's folder to the trash folder (the tutorial stays). */
     private void askTrash(Library.Song s) {
-        if (s.tutorial || Library.PRACTICE.contains(s.id) && s.practice) {
-            im.toast(s.tutorial ? "新手教程不能删除（游戏要用）" : "主线的歌不能删除（游戏要用）");
+        if (s.tutorial) {
+            im.toast("新手教程不能删除（游戏要用）");
             return;
         }
         Im.Modal m = new Im.Modal("删除「" + s.name() + "」？", "整个歌曲文件夹会移到 Charter 的 trash 文件夹里，需要时可以拿回来。",
@@ -318,24 +395,24 @@ final class LibraryScreen implements CharterApp.View {
         g.rect(0f, 0f, Gfx.W, P_TOP, Gfx.BAR);
         g.line(0f, P_TOP, Gfx.W, P_TOP, 1f, Gfx.LINE);
         float x = 12f + g.text("K&K CHARTER", 12f, 22f, 14, Gfx.INK1);
-        g.text(CharterApp.VERSION, x + 6f, 22f, 11, Gfx.INK3);
+        x += 6f + g.text(CharterApp.VERSION, x + 6f, 22f, 11, Gfx.INK3);
         float ix = Gfx.W - 8f - 96f, px = ix - 6f - 96f, qx = px - 6f - 170f;
-        String q = im.field("search", qx, 4f, 170f, 36f, query, "", false);
-        if (q != null) query = q;
-        if (query.isEmpty() && !im.textFocus()) g.text("搜索", qx + 12f, 22f, 13, Gfx.INK3);
+        nickButton(qx - 6f, 4f, Math.min(250f, qx - 14f - x), 36f);
+        search.draw(im, g, qx, 4f, 170f, 36f);
         if (im.button("pack", px, 4f, 96f, 36f, "导入谱面", Im.NORMAL, 14)) importPack();
         if (im.button("import", ix, 4f, 96f, 36f, "+ 导入音频", Im.PRIMARY, 14)) importAudio();
     }
 
     private void phoneList(ArrayList<Library.Song> list) {
-        float lx = 8f, top = P_TOP + 6f, viewH = Gfx.H - top;
+        float lx = 8f, clip = P_TOP + 48f, top = clip + 2f, viewH = Gfx.H - top;
+        filters(lx, P_TOP + 6f, (P_LW - 6f) * 0.5f, 40f);
         scroll = Math.max(0f, Math.min(scroll, Math.max(0f, list.size() * P_ROW + 8f - viewH)));
-        dragList(lx, P_TOP, P_LW);
-        im.pushClip(lx - 4f, P_TOP, P_LW + 8f, Gfx.H - P_TOP);
+        dragList(lx, clip, P_LW);
+        im.pushClip(lx - 4f, clip, P_LW + 8f, Gfx.H - clip);
         for (int i = 0; i < list.size(); i++) {
             Library.Song s = list.get(i);
             float y = top + i * P_ROW - scroll, h = P_ROW - 6f;
-            if (y > Gfx.H || y + h < P_TOP) continue;
+            if (y > Gfx.H || y + h < clip) continue;
             boolean on = s == sel;
             g.box(lx, y, P_LW, h, 8f, on ? Gfx.ITEM_ON : Gfx.ITEM, on ? Gfx.GND : Gfx.ITEM_LINE);
             Texture t = jacket(s);
@@ -351,7 +428,7 @@ final class LibraryScreen implements CharterApp.View {
             }
             if (!dragging && im.click(new Im.Pair("song", i), lx, y, P_LW, h)) choose(s);
         }
-        if (list.isEmpty() && !lib.songs.isEmpty()) g.text("没有符合「" + query + "」的歌", lx + 12f, top + 24f, 13, Gfx.INK3);
+        if (list.isEmpty() && !lib.songs.isEmpty()) g.text(nothing(), lx + 12f, top + 24f, 13, Gfx.INK3);
         im.popClip();
     }
 
@@ -437,8 +514,9 @@ final class LibraryScreen implements CharterApp.View {
             String info = df.error != null ? "读取失败：" + df.error
                 : "定数 " + (df.constant.isEmpty() ? "?" : df.constant) + " · "
                 + (df.notes >= 0 ? df.notes + " 音符" : "…");
-            g.text(g.fit(info, 12, x + w - 62f - tx), tx, y + c + 10f, 12, df.error != null ? Gfx.BAD : Gfx.INK3);
-            g.text("编辑 ›", x + w - 17f, y + c, 12, hv ? Gfx.INK1 : Gfx.INK2, 2);
+            g.text(g.fit(info, 12, x + w - (PHONE ? 10f : 62f) - tx), tx, y + c + 10f, 12,
+                df.error != null ? Gfx.BAD : Gfx.INK3);
+            if (!PHONE) g.text("编辑 ›", x + w - 17f, y + c, 12, hv ? Gfx.INK1 : Gfx.INK2, 2);
         } else {
             g.text("+ 新建", tx, y + c, 15, Gfx.INK3);
         }
@@ -593,7 +671,7 @@ final class LibraryScreen implements CharterApp.View {
             return;
         }
         lib.scan();
-        query = "";
+        showAll();
         Library.Song first = r.songs.isEmpty() ? null : lib.song(r.songs.get(0));
         if (first != null) choose(first);
         String text = "导入了 " + r.songs.size() + " 首：" + ChartPackImporter.join(r.songs);
@@ -609,7 +687,7 @@ final class LibraryScreen implements CharterApp.View {
                 if (b != 0) return;
                 try {
                     Library.Song s = lib.importAudio(f, t == null || t.trim().isEmpty() ? name : t.trim());
-                    query = "";
+                    showAll();
                     choose(s);
                     create(s, Difficulty.SURFACE);
                 } catch (Exception e) {

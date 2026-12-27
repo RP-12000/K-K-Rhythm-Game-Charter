@@ -61,6 +61,13 @@ final class NoteArea {
     private final ArrayList<Item> items = new ArrayList<>();
     private int grab;
     private Doc.DNote gNote;
+    /**
+     * 拖长度（Kelvin 2026-12-26「可以拖动长条的时长」「还有潮汐，潮汐水雷等」）: how near the top of a long key (长条, 潮汐,
+     * 潮汐水雷, 长的水雷) a press grabs its length, and the lengths of the selected long keys when the drag began.
+     */
+    private static final float GRIP = Gfx.PHONE ? 16f : 7f;
+    private final HashMap<Integer, Float> gDur = new HashMap<>();
+    private float gDur0;
     private Part gPart;
     private float gPx, gPy, gApplied, gXApplied;
     /** The beat a box began on. */
@@ -364,7 +371,11 @@ final class NoteArea {
         } else {
             g.rrect(it.x, it.y - it.h * 0.5f, it.w, it.h, 2f, c, a);
         }
-        if (ed.s.sel.contains(n.uid)) outline(it, Gfx.INK1, 1.6f);
+        if (ed.s.sel.contains(n.uid)) {
+            outline(it, Gfx.INK1, 1.6f);
+            // the length handle: drag it up or down
+            if (n.sustained()) g.rrect(it.x + it.w * 0.25f, it.tail - 2.5f, it.w * 0.5f, 5f, 2f, Gfx.INK1, 0.9f);
+        }
     }
 
     private void outline(Item it, Color c, float width) {
@@ -485,11 +496,15 @@ final class NoteArea {
         if (in && im.wheel != 0f) ed.wheelV();
         if (in && im.pinch != 1f) ed.pinchV();
         if (Gfx.PHONE && im.pinching) twoFingers(in);
-        if (hot != null) im.cursor(Cursor.SystemCursor.Hand);
-        else if (onRuler) im.cursor(Cursor.SystemCursor.VerticalResize);
+        Item len = in && !onRuler && grab == G_NONE ? tailAt(im.mx, im.my) : null;
+        // another key's head right there wins over the top of a long key that is not selected
+        if (len != null && hot != null && hot.n != len.n && !s.sel.contains(len.n.uid)
+            && Math.abs(im.my - hot.y) <= hot.h * 0.5f + 4f) len = null;
+        if (len != null || onRuler || grab == G_LEN) im.cursor(Cursor.SystemCursor.VerticalResize);
+        else if (hot != null) im.cursor(Cursor.SystemCursor.Hand);
         if (im.pressed && !im.rightPressed && in && grab == G_NONE && im.active == null && !im.popupOpen()) {
             im.active = GRAB;
-            press(hot, onRuler);
+            press(hot, len, onRuler);
         }
         if (im.rightPressed && hot != null && grab == G_NONE) {
             s.mark();
@@ -530,7 +545,21 @@ final class NoteArea {
         }
     }
 
-    private void press(Item hot, boolean onRuler) {
+    /** @return the long key whose top is at the pointer, a selected one first; none while a tool places keys. */
+    private Item tailAt(float mx, float my) {
+        if (ed.placing()) return null;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = items.size() - 1; i >= 0; i--) {
+                Item it = items.get(i);
+                if (!it.n.sustained() || (pass == 0) != ed.s.sel.contains(it.n.uid)) continue;
+                if (mx < it.x - 2f || mx > it.x + it.w + 2f || Math.abs(my - it.tail) > GRIP) continue;
+                return it;
+            }
+        }
+        return null;
+    }
+
+    private void press(Item hot, Item len, boolean onRuler) {
         Im im = ed.im;
         Session s = ed.s;
         long now = TimeUtils.millis();
@@ -548,6 +577,17 @@ final class NoteArea {
             ed.seekBeat(ed.snap(ed.vBeat(im.my)));
             return;
         }
+        if (len != null && !(twice && Chan.tide(len.n))) {      // its top: the length, of every selected long key
+            Doc.DNote n = len.n;
+            if (!s.sel.contains(n.uid)) s.select(n, ed.adding());
+            ed.insp.show(Inspector.NOTE);
+            grab = G_LEN;
+            gNote = n;
+            gDur0 = n.duration;
+            gDur.clear();
+            for (Doc.DNote x : s.selected()) if (x.sustained()) gDur.put(x.uid, x.duration);
+            return;
+        }
         if (hot != null) {
             Doc.DNote n = hot.n;
             if (twice && Chan.tide(n)) {                      // a 浪花 opens as a line
@@ -555,12 +595,6 @@ final class NoteArea {
                 return;
             }
             if (twice) ed.insp.show(Inspector.NOTE);             // a key: its properties
-            Doc.DNote one = s.single();
-            if (one == n && n.sustained() && Math.abs(im.my - hot.tail) < 6f) {
-                grab = G_LEN;
-                gNote = n;
-                return;
-            }
             if (ed.adding()) s.select(n, true);
             else if (!s.sel.contains(n.uid)) s.select(n, false);
             ed.insp.show(Inspector.NOTE);
@@ -620,9 +654,14 @@ final class NoteArea {
                 float dur = Math.max(st, ed.snap(ed.vBeat(im.my)) - gNote.judgement);
                 if (dur != gNote.duration) {
                     mark();
-                    boolean auto = gNote.height > 0f && ed.s.doc.autoTail(gNote);
-                    gNote.duration = dur;
-                    if (auto) ed.s.doc.setAutoTail(gNote);
+                    float by = dur - gDur0;                     // the others by as much, none shorter than a step
+                    for (java.util.Map.Entry<Integer, Float> e : gDur.entrySet()) {
+                        Doc.DNote x = ed.s.doc.byUid(e.getKey());
+                        if (x == null) continue;
+                        boolean auto = x.height > 0f && ed.s.doc.autoTail(x);
+                        x.duration = x == gNote ? dur : Math.max(st, e.getValue() + by);
+                        if (auto) ed.s.doc.setAutoTail(x);
+                    }
                     ed.s.changed(true);
                 }
                 break;

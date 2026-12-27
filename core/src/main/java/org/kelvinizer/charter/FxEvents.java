@@ -134,7 +134,7 @@ final class FxEvents {
             x.to = e.end;
             x.intensity = Math.max(0f, e.from);
             x.intensityEnd = e.to == e.from ? Float.NaN : Math.max(0f, e.to);
-            x.exponent = Math.max(NoteGlitch.MIN_EXPONENT, Math.min(NoteGlitch.MAX_EXPONENT, e.exp));
+            x.exponent = NoteGlitch.ease(e.exp);
         } else {
             Doc.DDist x = (Doc.DDist) seg;
             x.from = e.start;
@@ -142,7 +142,7 @@ final class FxEvents {
             x.intensity = Math.max(0f, Math.min(NoteDistortion.MAX_INTENSITY, e.from));
             x.intensityEnd = e.to == e.from ? Float.NaN
                 : Math.max(0f, Math.min(NoteDistortion.MAX_INTENSITY, e.to));
-            x.exponent = Math.max(NoteGlitch.MIN_EXPONENT, Math.min(NoteGlitch.MAX_EXPONENT, e.exp));
+            x.exponent = NoteGlitch.ease(e.exp);
         }
     }
 }

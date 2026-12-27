@@ -51,6 +51,21 @@ public interface Platform {
         return "已打包到 " + zip.getPath();
     }
 
+    /** @return the version of the game on this device, or null when there is none */
+    default String gameVersion() {
+        return null;
+    }
+
+    /**
+     * 同步到游戏 (Kelvin 2026-12-23): has the game import the {@code zip} of a chart ({@link Library#packChart}), like its own 导入谱面. Called on the GL
+     * thread and only with a {@link #gameVersion} that fits.
+     *
+     * @param done runs on the GL thread with null, or with what went wrong
+     */
+    default void syncToGame(File zip, Consumer<String> done) {
+        done.accept("这台设备不支持");
+    }
+
     /**
      * Decodes a compressed song once into a plain (WAV) copy that seeks at once, or returns null when the platform
      * seeks its own streams fast enough. Called off the GL thread; it may take a second or two.

@@ -8,16 +8,18 @@ import java.util.List;
 
 /**
  * 判定线和事件通道（新制谱器，Kelvin 2026-12-10）：音符区和事件区看的「线」是天线、地线或者一根浪花（用它的 uid），
- * 每条线有自己的几个事件通道：天线 / 地线 = 高度、倾斜、透明（透明全场共用），浪花 = 位置、横移、旋转、透明（和
+ * 每条线有自己的几个事件通道：天线 / 地线 = 高度、倾斜、透明（透明全场共用），浪花 = 位置、轨道、旋转、透明（和
  * 关键帧一样）；垂判、全局缩放、镜头全场共用，在底部时间轴各占一排，属性栏「场地」页改（Kelvin 2026-12-10）。
  * 事件区上面一排按钮（Kelvin 2026-12-11：「可以勾选查看哪些轨道，这些轨道的轨迹同步显示在这三个事件栏里」）：
  * 勾上的轨道（{@link #view}）在「高度」列里各画一条自己的轨迹；K 和调线改的是 {@link #lane}（母线或最后勾上 / 点过的
- * 那条轨道），改轨道时改的是这条轨道自己那一段线的高度（相对母线，往上为正）。数值显示成屏幕的百分比（反馈：
+ * 那条轨道），改轨道时改的是这条轨道自己那一段线离母线多远（往屏幕中间为正，天线往下、地线往上：Kelvin 2026-12-26「天线的
+ * 50%应该是也在屏幕中间」；文件里照旧往上为正）。数值显示成屏幕的百分比（反馈：
  * 「1正好是整个屏幕的长度」「可以把数值改为100」），文件里照旧存参考单位。
  *
  * <p>The lines the note and event areas show (天线, 地线 or a 浪花 by uid) and their event channels. The lanes ticked in
  * the event area's row ({@link #view}) each draw their track in the 高度 column; K and 调线 act on {@link #lane}
- * (the shared line, or the lane last ticked or clicked), on a lane as a lift of its own stretch over the shared line.
+ * (the shared line, or the lane last ticked or clicked), on a lane as how far its own stretch is from the shared line, shown positive
+ * towards the middle of the screen on both lines (the file keeps up positive).
  * Heights show as a percentage of the 1200-high screen and x as one of its 1920 width; the file keeps reference units.
  */
 final class Chan {
@@ -43,8 +45,7 @@ final class Chan {
         Gfx.c(0xB388FF), Gfx.c(0xFF80AB), Gfx.c(0xFFAB40), Gfx.c(0xEA80FC)};
     private static final int[] UPPER = {UP, ROT_UP, ALPHA}, LOWER = {LOW, ROT_LOW, ALPHA},
         UPPER_LANE = {LIFT_UP, ROT_UP, ALPHA}, LOWER_LANE = {LIFT_LOW, ROT_LOW, ALPHA},
-        TIDE = {POS, OFF, ROT, NALPHA}, TIDE_STILL = {POS, ROT, NALPHA}, NONE = {},
-        TIDE_H = {POS, OFF, ROT, NALPHA, HEIGHT}, STILL_H = {POS, ROT, NALPHA, HEIGHT};
+        TIDE = {POS, OFF, ROT, NALPHA}, NONE = {}, TIDE_H = {POS, OFF, ROT, NALPHA, HEIGHT};
     /** A 浪花's own columns after its others: 长度 and 波速 (Kelvin 2026-12-20). */
     private static final int[] SHAPE = {WIDTH, WAVE};
     static final Color VJ_INK = Gfx.c(0xFF6FAE), DRAG = Gfx.c(0xFFE58A);
@@ -59,16 +60,15 @@ final class Chan {
 
     /**
      * @return the channels line {@code code} shows, none for a note that is gone: a 浪花's, or a selected key's
-     *         (Kelvin 2026-12-11 「选中一个按键，同样有位置，透明度和角度三个选项，和判定线一样的信息」): 位置, 角度,
-     *         透明, plus 横移 (a 浪花 that slides, a key that has 横移 events) and 尾长 (a note with a length)
+     *         (Kelvin 2026-12-11 「选中一个按键，同样有位置，透明度和角度三个选项，和判定线一样的信息」): 位置, 轨道,
+     *         角度, 透明, plus 尾长 (a note with a length)
      */
     static int[] kinds(Doc d, int code) {
         if (code == LINE_UP) return lane(d) != null ? UPPER_LANE : UPPER;
         if (code == LINE_LOW) return lane(d) != null ? LOWER_LANE : LOWER;
         Doc.DNote t = d.byUid(code);
         if (t == null) return NONE;
-        boolean off = tide(t) ? t.slides() : !t.offEv.isEmpty(), h = t.sustained();
-        int[] k = off ? h ? TIDE_H : TIDE : h ? STILL_H : TIDE_STILL;
+        int[] k = t.sustained() ? TIDE_H : TIDE;
         if (!tide(t)) return k;
         int[] all = java.util.Arrays.copyOf(k, k.length + SHAPE.length);
         System.arraycopy(SHAPE, 0, all, k.length, SHAPE.length);
@@ -144,9 +144,10 @@ final class Chan {
             case CAM: return "镜头平移（全场）";
             case SCALE: return "全局缩放（全场）";
             case VJ: return "垂判 / 无垂判（全场）";
-            case LIFT_UP: case LIFT_LOW: return "轨道 " + EditorScreen.laneName(lane) + " 这一段的高度（相对母线，往上为正）";
+            case LIFT_UP: case LIFT_LOW: return "轨道 " + EditorScreen.laneName(lane) + " 这一段离母线多远（"
+                + (kind == LIFT_UP ? "往下" : "往上") + "为正）";
             case POS: return "位置（离线多远）";
-            case OFF: return "轨道（横移，往右为正，1 = 一条轨道）";
+            case OFF: return "轨道（0 = 中线）";
             case ROT: return "角度（度，逆时针）";
             case ORBA: return "公转角度（度，0° 朝右，逆时针）";
             case FX_TRAIL: return "残影（透明度，整段一个值）";
@@ -236,12 +237,16 @@ final class Chan {
         }
     }
 
-    /** @return shown value per stored value: heights in % of 1200, x in % of 1920, opacity in %. */
+    /**
+     * @return shown value per stored value: heights in % of 1200, x in % of 1920, opacity in %. Negative for a 天线
+     *         lane's own height, which is stored up positive and shown down positive.
+     */
     static float scale(int kind) {
         switch (kind) {
-            case UP: case LOW: case LIFT_UP: case LIFT_LOW: case POS: case HEIGHT: return 100f / 1200f;
+            case LIFT_UP: return -100f / 1200f;
+            case UP: case LOW: case LIFT_LOW: case POS: case HEIGHT: return 100f / 1200f;
             case CAM: return 100f / 1920f;
-            // 轨道 (横移) and 长度 in lanes (Kelvin 2026-12-21 「横移…做成以轨道为基准值」)
+            // 轨道 and 长度 in lanes (Kelvin 2026-12-21 「横移…做成以轨道为基准值」)
             case OFF: case WIDTH: return 1f / EditorScreen.CELL;
             case ALPHA: case NALPHA: case FX_TRAIL: case FX_GLITCH: case FX_DIST: return 100f;
             default: return 1f;
@@ -262,6 +267,43 @@ final class Chan {
     /** @return a stored value as shown, e.g. 「90%」. */
     static String show(int kind, float v) {
         return Im.fmt(Math.round(v * scale(kind) * 100f) / 100f) + unit(kind);
+    }
+
+    /**
+     * @return where note {@code n} is judged ({@link Doc#home}), which 「轨道」 values are stored from; the column shows
+     *         the lane number they come to (Kelvin 2026-12-25 「直接显示和填写真实的轨道号」).
+     */
+    static float home(Doc d, Doc.DNote n) {
+        return d.home(n);
+    }
+
+    /**
+     * @return true when 「轨道」 is one number for the whole note: a key without events (Kelvin 2026-12-25: 「不要再填
+     *         “第几轨”了」, so the column is the only place for it), or a 浪花 with a length
+     */
+    static boolean oneLane(Doc.DNote n, int kind) {
+        return kind == OFF && n != null && n.offEv.isEmpty() && (n.type.inLane() || n.spanned());
+    }
+
+    /** @return what a stored value of the channel is counted from: {@link #home} for 「轨道」, 0 for the others. */
+    static float zero(Doc d, int code, int kind) {
+        return kind == OFF ? home(d, d.byUid(code)) : 0f;
+    }
+
+    /** @return a stored 轨道 value of {@code n} as the lane number it comes to, two decimals. */
+    static float laneAt(Doc d, Doc.DNote n, float v) {
+        return Math.round((v + home(d, n)) * scale(OFF) * 100f) / 100f;
+    }
+
+    /** @return the 轨道 value to store on {@code n} so that it comes to lane number {@code shown}. */
+    static float laneOff(Doc d, Doc.DNote n, float shown) {
+        return stored(OFF, shown, home(d, n));
+    }
+
+    /** @return the value to store for a shown one, counted from {@code zero}. */
+    static float stored(int kind, float shown, float zero) {
+        if (kind != OFF) return shown / scale(kind) + 0f;            // + 0: no −0 from a negative scale
+        return Math.round((shown * EditorScreen.CELL - zero) * 100f) / 100f;
     }
 
     /** @return true when the line's channels are keyed by {@link LineKeys} (the field's), not by {@link Keyframes}. */

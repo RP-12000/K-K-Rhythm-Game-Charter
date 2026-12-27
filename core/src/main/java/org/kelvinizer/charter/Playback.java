@@ -16,7 +16,13 @@ import org.kelvinizer.audio.WavDurationUtil;
  * game's {@code SongClock}.
  */
 public final class Playback implements Disposable {
+    /** The longest step of the clock between two frames (ms): the app may have been in the background. */
+    private static final double MAX_STEP_MS = 250.0;
+    /** For this long after a start, Android may still report the place from before the seek (ms). */
+    private static final double SETTLE_MS = 1000.0;
+
     private final Platform platform;
+    private final boolean android = Gdx.app.getType() == Application.ApplicationType.Android;
     private Music music;
     private float delayMs;
     private float durationMs;
@@ -24,6 +30,8 @@ public final class Playback implements Disposable {
     private float speed = 1f;
     private double pos;
     private long lastNanos = System.nanoTime();
+    /** When the music last started or was sought (ns). */
+    private long startNanos;
     private double lastRaw = Double.NaN;
     /** Counts {@link #load}s, so a decoded copy that comes back late for an older file is dropped. */
     private int loads;
@@ -40,7 +48,6 @@ public final class Playback implements Disposable {
         if (f == null || !f.exists()) return;
         try {
             // Android seeks an MP3 by its table of contents, far off the place it reports (Mp3Info#seekableCopy)
-            boolean android = Gdx.app.getType() == Application.ApplicationType.Android;
             music = Gdx.audio.newMusic(android ? Mp3Info.seekableCopy(f) : f);
         } catch (Exception e) {
             Gdx.app.error("Charter", "cannot play " + f.name() + ": " + e.getMessage());
@@ -112,10 +119,6 @@ public final class Playback implements Disposable {
         return pos;
     }
 
-    public float speed() {
-        return speed;
-    }
-
     public void play() {
         if (playing) return;
         playing = true;
@@ -128,13 +131,33 @@ public final class Playback implements Disposable {
     private void startMusic() {
         started = true;
         lastRaw = Double.NaN;
+        startNanos = System.nanoTime();
         if (music == null) return;
+        if (android) {
+            startAndroid();
+            return;
+        }
         // always from a fresh source: near the end only the last buffers are queued, and libGDX's setPosition then
         // leaves a stale one in the queue that keeps playing between the new ones (the end heard over the start)
         music.stop();
         if (durationMs > 0f && pos >= durationMs) return; // past the audio's end the clock runs on silently
         music.play();
         music.setPosition((float) ((pos + delayMs) / 1000.0));
+        platform.setMusicSpeed(music, speed);
+    }
+
+    /**
+     * 安卓上不能用 stop()：上一次跳转还没完成就 stop()，系统会丢掉「跳转完成」的通知，之后每次跳转都只排队不执行，音乐总是从头放。
+     * Pause, seek, play, and never stop() (Kelvin 2026-12-24: the music sometimes played from the wrong time or from
+     * the beginning). A MediaPlayer stopped while a seek is under way never hears that the seek is done; it then only
+     * queues every later seek, while still reporting the place asked for. Seeking before play() also keeps the
+     * beginning of the song from sounding first.
+     */
+    private void startAndroid() {
+        music.pause();
+        if (durationMs > 0f && pos >= durationMs) return;
+        music.setPosition((float) ((pos + delayMs) / 1000.0));
+        music.play();
         platform.setMusicSpeed(music, speed);
     }
 
@@ -172,7 +195,7 @@ public final class Playback implements Disposable {
     /** Advances the clock; call once per frame. */
     public void update() {
         long now = System.nanoTime();
-        double dt = (now - lastNanos) / 1e6;
+        double dt = Math.min(MAX_STEP_MS, (now - lastNanos) / 1e6);
         lastNanos = now;
         if (!playing) return;
         double pred = pos + dt * speed;
@@ -183,7 +206,9 @@ public final class Playback implements Disposable {
         }
         if (music != null && music.isPlaying()) {
             double raw = music.getPosition() * 1000.0 - delayMs;
-            if (raw != lastRaw) {
+            // the clock never runs back, so a place from before a seek back would hold it there until the music came by
+            boolean stale = android && raw - pred > MAX_STEP_MS && (now - startNanos) / 1e6 < SETTLE_MS;
+            if (raw != lastRaw && !stale) {
                 lastRaw = raw;
                 double err = raw - pred;
                 double next = Math.abs(err) > 80.0 ? raw : pred + 0.15 * err;

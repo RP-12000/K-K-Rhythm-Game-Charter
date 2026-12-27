@@ -12,14 +12,16 @@ import org.kelvinizer.gameplay.CharterPreview;
 import org.kelvinizer.ui.Draw;
 
 /**
- * K&K 谱面编辑器程序：建好绘图、输入和曲库，在曲库和编辑器两个界面之间切换。
+ * K&K 谱面编辑器程序：建好绘图、输入和曲库，在登录、曲库和编辑器几个界面之间切换。
  * The K&K chart editor application: creates the shared drawing helpers, the input handler and
- * the library, and runs the current screen (library or editor) on a 1920 × 1080 canvas (1344 × 840 on a
+ * the library, and runs the current screen (login, library or editor) on a 1920 × 1080 canvas (1344 × 840 on a
  * tablet) that is fitted into the (resizable) window.
  */
 public final class CharterApp extends ApplicationAdapter {
     /** The Charter's version, shown in the window title, the library and the editor (Kelvin 2026-12-17). */
-    public static final String VERSION = "3.3.1";
+    public static final String VERSION = "4.1.1";
+    /** The one game version 同步到游戏 works with (Kelvin 2026-12-23); set it anew with each game release. */
+    static final String GAME_VERSION = "0.4.0";
     /** One screen of the editor. */
     interface View {
         /** Draws the screen and handles its input (inside the batch's begin / end). */
@@ -41,16 +43,9 @@ public final class CharterApp extends ApplicationAdapter {
     CharterPreview preview;
     private View view, next;
     private boolean quitting;
-    /** Optional self-test: screenshots of each screen, then exit (see the launcher). */
-    private final AutoTest test;
-    /** Optional self-test of the 写谱 layout ({@code -Dkk.nexttest=<folder>}). */
-    private final NextTest nextTest;
 
-    public CharterApp(Platform platform, String autotestDir) {
+    public CharterApp(Platform platform) {
         this.platform = platform;
-        this.test = autotestDir != null ? new AutoTest(this, autotestDir) : null;
-        String nt = System.getProperty("kk.nexttest");
-        this.nextTest = nt != null && test == null ? new NextTest(this, nt) : null;
     }
 
     @Override
@@ -68,7 +63,8 @@ public final class CharterApp extends ApplicationAdapter {
         preview = new CharterPreview(draw);
         lib = Library.open();
         lib.scan();
-        view = new LibraryScreen(this, null);
+        // the first start asks for a nickname (Kelvin 2026-12-22)
+        view = LoginScreen.done() ? new LibraryScreen(this, null) : new LoginScreen(this, true, null);
         canvas(false);
         lastCrash();
     }
@@ -131,10 +127,6 @@ public final class CharterApp extends ApplicationAdapter {
         next = v;
     }
 
-    View view() {
-        return view;
-    }
-
     @Override
     public void resize(int width, int height) {
         if (width > 0 && height > 0) {
@@ -159,15 +151,11 @@ public final class CharterApp extends ApplicationAdapter {
         g.batch.setProjectionMatrix(cam.combined);
         g.batch.begin();
         g.rect(0f, 0f, Gfx.W, Gfx.H, Gfx.BG);
-        if (test != null) test.before();
-        if (nextTest != null) nextTest.before();
         im.begin(dt);
         view.frame(dt);
         im.overlay();
         g.batch.end();
         im.end();
-        if (test != null) test.after();
-        if (nextTest != null) nextTest.after();
         if (next != null) {
             view.dispose();
             view = next;

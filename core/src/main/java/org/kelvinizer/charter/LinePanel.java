@@ -105,11 +105,6 @@ final class LinePanel {
         }
     }
 
-    /** @return how far the list is scrolled, in px (the self-test drags the bar and reads it). */
-    float scroll() {
-        return scroll;
-    }
-
     private static Color dot(Doc d, int code) {
         if (code == Chan.LINE_UP) return Gfx.SKY;
         if (code == Chan.LINE_LOW) return Gfx.GND;

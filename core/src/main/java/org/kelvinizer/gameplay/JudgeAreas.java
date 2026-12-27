@@ -117,7 +117,7 @@ final class JudgeAreas {
             if (!column(e, n, lay, beat)) continue;
             if (type == NoteType.DRAG) {
                 band(cx, cy, cnx, cny, GameEngine.DRAG_REACH * cw, false);
-            } else if (n.byX()) {
+            } else if (n.byX() || held && n.rides()) {
                 band(cx, cy, cnx, cny, GameEngine.FREE_REACH * cw, false);
                 band(cx, cy, cnx, cny, (held ? HOLD_REACH : GameEngine.NEIGHBOUR_REACH) * cw, true);
             } else {
@@ -191,7 +191,7 @@ final class JudgeAreas {
     private boolean column(GameEngine e, Note n, LaneLayout lay, float beat) {
         float w = lay.keyWidth(n);
         if (w < LaneLayout.MIN_ACTIVE_WIDTH) return false;
-        cx = lay.keyCentre(n);
+        cx = lay.keyCentre(n) + n.heldShift(beat) * Field.kx(); // a held STREAM that changes lanes: where it is now
         cy = 0f;
         cnx = 1f;
         cny = 0f;

@@ -31,7 +31,7 @@ public final class Im extends InputAdapter {
     // ---- raw input (between frames)
     private float rawX, rawY;
     private boolean rawDown;
-    private int rawPresses, rawReleases, rawButton;
+    private int rawPresses, rawReleases;
     private float rawScroll;
     /** A second finger (a touch screen's pinch): where it is, and the fingers' distance last frame (0 = none). */
     private float p1x, p1y, pinchWas;
@@ -62,7 +62,7 @@ public final class Im extends InputAdapter {
 
     // ---- widget state
     public Object active;
-    private Object focus, focusLost, focusNext, lastFocusable;
+    private Object focus, focusLost, focusNext;
     private String lostText;
     private boolean focusSeen;
     private final Rectangle focusRect = new Rectangle();
@@ -144,7 +144,6 @@ public final class Im extends InputAdapter {
             rawDown = true;
             rawPresses++;
         }
-        rawButton = button;
         if (button == Input.Buttons.RIGHT) rawPresses += 1000;
         return true;
     }
@@ -418,6 +417,10 @@ public final class Im extends InputAdapter {
 
     /** @return the index of the chosen segment (the same {@code sel} when nothing was clicked). */
     public int segmented(Object id, float x, float y, float w, float h, String[] labels, int sel) {
+        return segmented(id, x, y, w, h, labels, sel, 12);
+    }
+
+    public int segmented(Object id, float x, float y, float w, float h, String[] labels, int sel, int size) {
         g.box(x, y, w, h, 6f, Gfx.FIELD, Gfx.BTN_LINE);
         float sw = (w - 4f) / labels.length;
         int out = sel;
@@ -428,7 +431,7 @@ public final class Im extends InputAdapter {
             if (hv) cursor(Cursor.SystemCursor.Hand);
             if (on) g.box(sx, y + 2f, sw, h - 4f, 4f, Gfx.SEL, Gfx.SEL_LINE);
             else if (hv) g.rrect(sx, y + 2f, sw, h - 4f, 4f, Gfx.BTN, 0.7f);
-            g.text(labels[i], sx + sw * 0.5f, y + h * 0.5f, 12, on ? Gfx.INK1 : Gfx.INK2, 1);
+            g.text(labels[i], sx + sw * 0.5f, y + h * 0.5f, size, on ? Gfx.INK1 : Gfx.INK2, 1);
             if (click(new Pair(id, i), sx, y + 2f, sw, h - 4f)) out = i;
         }
         return out;
@@ -460,6 +463,16 @@ public final class Im extends InputAdapter {
                         Color border) {
         if (Gfx.TABLET && textBox) return tapField(id, x, y, w, h, value, unit, numeric, border);
         return textWidget(id, x, y, w, h, value, unit, numeric, false, border);
+    }
+
+    /** @return the text being typed into field {@code id}, not committed yet; null when the caret is elsewhere */
+    public String typing(Object id) {
+        return id.equals(focus) ? buf.toString() : null;
+    }
+
+    /** Puts the caret into text field {@code id} the next time it is drawn. */
+    public void focusOn(Object id) {
+        focusNext = id;
     }
 
     /** Multiline text area with normal editing shortcuts. Enter inserts a line break. */
@@ -583,11 +596,6 @@ public final class Im extends InputAdapter {
     private static final String[] PAD_KEYS = {"7", "8", "9", "删", "4", "5", "6", "−", "1", "2", "3", ".", "取消", "0",
         "确定"};
 
-    /** @return true while the number pad is open. */
-    public boolean padOpen() {
-        return padId != null;
-    }
-
     private void drawPad() {
         blocked = false;
         float u = Gfx.H / Gfx.PHONE_H * (Gfx.PHONE ? 1f : 0.8f);         // a key about 9 mm on a phone
@@ -668,12 +676,6 @@ public final class Im extends InputAdapter {
         padBuf.setLength(0);
         padBuf.append(v.add(java.math.BigDecimal.valueOf(d)).toPlainString());
         padFresh = false;
-    }
-
-    void answer(Object id, String text) {
-        askId = null;
-        typedId = id;
-        typedText = text;
     }
 
     private void ask(Object id, String value, String unit, boolean numeric) {
@@ -982,7 +984,6 @@ public final class Im extends InputAdapter {
                     focus = null;
                     int idx = order.indexOf(id);
                     focusNext = idx >= 0 && idx + 1 < order.size() ? order.get(idx + 1) : null;
-                    if (focusNext == null) lastFocusable = id;
                     return buf.toString();
                 }
                 default:
@@ -1078,9 +1079,11 @@ public final class Im extends InputAdapter {
         if (toast != null && toastT > 0f) {
             float a = Math.min(1f, toastT / 0.3f);
             // a phone's are bigger (Kelvin 2026-12-19 「撤销和重做的那个浮现的提示也小了」)
-            int fs = Gfx.PHONE ? 22 : 14;
-            float th = Gfx.PHONE ? 58f : 36f, tw = g.width(toast, fs) + th + 4f;
-            float tx = (Gfx.W - tw) * 0.5f, ty = Gfx.H - (Gfx.PHONE ? 300f : 96f);
+            // on the editor's 720-high canvas; the other screens are 390 high and get a small one at the bottom
+            boolean big = Gfx.PHONE && Gfx.H > 500f;
+            int fs = big ? 22 : 14;
+            float th = big ? 58f : 36f, tw = g.width(toast, fs) + th + 4f;
+            float tx = (Gfx.W - tw) * 0.5f, ty = Gfx.H - (big ? 300f : Gfx.PHONE ? 48f : 96f);
             g.rrect(tx, ty, tw, th, th * 0.5f, Gfx.SEL, 0.95f * a);
             g.stroke(tx, ty, tw, th, th * 0.5f, 1f, Gfx.GND, 0.6f * a);
             g.text(toast, Gfx.W * 0.5f, ty + th * 0.5f, fs, Gfx.INK1, a, 1);
@@ -1119,28 +1122,33 @@ public final class Im extends InputAdapter {
         Modal m = modal;
         blocked = false;
         g.rect(0, 0, Gfx.W, Gfx.H, Gfx.BG, 0.72f);
-        float w = 560f;
-        float msgH = m.message != null ? 22f * (1 + m.message.length() / 34) : 0f;
-        float h = 76f + msgH + (m.input != null ? 54f : 0f) + 70f;
-        float x = (Gfx.W - w) * 0.5f, y = (Gfx.H - h) * 0.5f - 40f;
+        // a phone's editor canvas is 720 high, not 390: the box grows with it (Kelvin 2026-12-22 「手机按钮小了」)
+        float k = Gfx.PHONE ? Math.max(1f, Gfx.H / 424f) : 1f;
+        float w = 560f * k;
+        float msgH = m.message != null ? 22f * k * (1 + m.message.length() / 34) : 0f;
+        float h = 76f * k + msgH + (m.input != null ? 54f * k : 0f) + 70f * k;
+        float x = (Gfx.W - w) * 0.5f, y = Math.max(8f, (Gfx.H - h) * 0.5f - 40f);
         g.box(x, y, w, h, 10f, Gfx.BAR, Gfx.SEL_LINE);
-        g.text(m.title, x + 28f, y + 38f, 20, Gfx.INK1);
-        float cy = y + 64f;
-        if (m.message != null) cy += g.wrap(m.message, x + 28f, cy, w - 56f, 14, Gfx.INK2) + 6f;
+        g.text(m.title, x + 28f * k, y + 38f * k, (int) (20 * k), Gfx.INK1);
+        float cy = y + 64f * k;
+        if (m.message != null) {
+            cy += g.wrap(m.message, x + 28f * k, cy, w - 56f * k, (int) (14 * k), Gfx.INK2) + 6f * k;
+        }
         if (m.input != null) {
-            String s = field("modal-input", x + 28f, cy + 6f, w - 56f, 36f, m.input, "", false);
+            String s = field("modal-input", x + 28f * k, cy + 6f * k, w - 56f * k, 36f * k, m.input, "", false);
             if (s != null) m.input = s;
             if (s != null && key(Input.Keys.ENTER)) chosenByEnter = true;
-            cy += 54f;
+            cy += 54f * k;
         }
         int n = m.buttons.length;
-        float bw = 150f, gap = 12f;
-        float bx = x + w - 28f - n * bw - (n - 1) * gap;
+        float bw = 150f * k, gap = 12f * k;
+        float bx = x + w - 28f * k - n * bw - (n - 1) * gap;
         int chosen = chosenByEnter ? m.primary : -2;
         chosenByEnter = false;
         for (int i = 0; i < n; i++) {
             int style = i == m.danger ? DANGER : i == m.primary ? PRIMARY : NORMAL;
-            if (button(new Pair("modal", i), bx + i * (bw + gap), y + h - 62f, bw, 40f, m.buttons[i], style)) {
+            if (button(new Pair("modal", i), bx + i * (bw + gap), y + h - 62f * k, bw, 40f * k, m.buttons[i], style,
+                (int) (14 * k))) {
                 chosen = i;
             }
         }

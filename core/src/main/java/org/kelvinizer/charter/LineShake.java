@@ -25,7 +25,7 @@ final class LineShake {
     /** 重音: out, back past the line, a little out again, home. */
     private static final float[][] WOBBLE = {{0f, 0f}, {0.08f, 1f}, {0.3f, -1f / 3f}, {0.55f, 1f / 8f}, {0.8f, 0f}};
     /** Every piece eases out: fast at first, slow at the end. */
-    private static final float EASE = 0.5f;
+    private static final float EASE = -2f;
     /** Beats closer than this are one jolt. */
     private static final float SAME = 0.03f;
     private static final Comparator<Doc.Ev> BY_START = (a, b) -> Float.compare(a.start, b.start);
@@ -75,11 +75,14 @@ final class LineShake {
             float t0 = at, v0 = Float.isNaN(carry) ? Doc.lineAt(orig, base, at) : carry;
             for (int k = 1; k < pts.length; k++) {
                 float t1 = round(at + pts[k][0]), v1 = round(Doc.lineAt(orig, base, t1) + amp * pts[k][1]);
+                float ease = EASE;
                 if (t1 > stop) {                    // the next jolt comes first: this piece ends where it is then
-                    v1 = round(v0 + (v1 - v0) * (float) Math.pow((stop - t0) / (t1 - t0), EASE));
+                    Doc.Ev full = new Doc.Ev(t0, t1, v0, v1, EASE);
+                    v1 = round(full.valueAt(stop));
+                    ease = full.headEase(stop);
                     t1 = stop;
                 }
-                jolts.add(new Doc.Ev(t0, t1, v0, v1, EASE));
+                jolts.add(new Doc.Ev(t0, t1, v0, v1, ease));
                 t0 = t1;
                 v0 = v1;
                 if (t1 >= stop) break;
@@ -100,24 +103,18 @@ final class LineShake {
         for (float[] s : spans) {
             if (rest == null) return;
             if (rest.end <= s[0] || rest.start >= s[1]) continue;         // clear of this span
-            if (rest.start < s[0]) {                // a power ease cut at its start keeps its shape exactly
-                out.add(new Doc.Ev(rest.start, s[0], rest.from, round(rest.valueAt(s[0])), rest.exp));
+            if (rest.start < s[0]) {                // the part before it keeps its shape
+                out.add(new Doc.Ev(rest.start, s[0], rest.from, round(rest.valueAt(s[0])),
+                    rest.headEase(s[0])));
             }
             rest = rest.end > s[1] ? tail(rest, s[1]) : null;
         }
         if (rest != null) out.add(rest);
     }
 
-    /** @return the part of {@code e} from beat {@code b} on, its ease fitted to go through the same middle value. */
+    /** @return the part of {@code e} from beat {@code b} on, its ease kept or fitted ({@link Doc.Ev#tailEase}). */
     private static Doc.Ev tail(Doc.Ev e, float b) {
-        float from = round(e.valueAt(b)), exp = 1f;
-        if (e.exp != 1f && Math.abs(e.to - from) > 1e-3f) {
-            double r = (e.valueAt((b + e.end) * 0.5f) - from) / (e.to - from);
-            if (r > 1e-4 && r < 1 - 1e-4) {
-                exp = Math.max(0.05f, Math.min(20f, round((float) (Math.log(r) / Math.log(0.5)))));
-            }
-        }
-        return new Doc.Ev(b, e.end, from, e.to, exp);
+        return new Doc.Ev(b, e.end, round(e.valueAt(b)), e.to, e.tailEase(b));
     }
 
     /** @return {@code v} to 3 decimals, so the file stays readable. */

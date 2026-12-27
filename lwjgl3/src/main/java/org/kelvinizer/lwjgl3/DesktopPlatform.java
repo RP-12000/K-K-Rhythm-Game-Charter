@@ -8,6 +8,7 @@ import com.badlogic.gdx.backends.lwjgl3.audio.OpenALLwjgl3Audio;
 import com.badlogic.gdx.backends.lwjgl3.audio.OpenALMusic;
 import com.badlogic.gdx.files.FileHandle;
 import org.kelvinizer.charter.Platform;
+import org.kelvinizer.library.SongImporter;
 import org.lwjgl.openal.AL10;
 
 import javax.swing.JFileChooser;
@@ -26,6 +27,7 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Locale;
 import java.lang.reflect.Field;
@@ -33,7 +35,7 @@ import java.util.Collections;
 import java.util.function.Consumer;
 
 /**
- * 桌面版的平台功能：Swing 选文件（导入谱面可以选 zip 或文件夹）、打开文件夹、分享（zip 放进剪贴板）、用 OpenAL 改播放速度。
+ * 桌面版的平台功能：Swing 选文件（导入谱面可以选 zip 或文件夹）、打开文件夹、分享（zip 放进剪贴板）、同步到游戏、用 OpenAL 改播放速度。
  * Desktop implementation of the editor's platform services: Swing file choosers (on the AWT
  * thread, results posted back to the GL thread), opening folders and playback speed through the
  * OpenAL source pitch.
@@ -127,6 +129,36 @@ final class DesktopPlatform implements Platform {
         });
         openFolder(zip.getParentFile());
         return "已打包 " + zip.getName() + " 并复制：到 QQ / 微信聊天里按 Ctrl+V 发送（也可以从打开的文件夹拖过去）";
+    }
+
+    /** The game's own folder in the user's: its version (written at each start) and the songs imported into it. */
+    private static final File GAME = new File(System.getProperty("user.home"), "KandKGame");
+
+    @Override
+    public String gameVersion() {
+        File f = new File(GAME, "version.txt");
+        if (!f.isFile()) return null;
+        try {
+            return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** Copies the song where the game's 导入谱面 puts it; a game that is open lists it after its next start. */
+    @Override
+    public void syncToGame(File zip, Consumer<String> done) {
+        new Thread(() -> {
+            String error = null;
+            try {
+                SongImporter.importFile(zip, new File(GAME, "Charts"));
+            } catch (IOException | RuntimeException e) {
+                Gdx.app.error("Charter", "sync: " + e);
+                error = String.valueOf(e.getMessage());
+            }
+            String said = error;
+            Gdx.app.postRunnable(() -> done.accept(said));
+        }, "charter-sync").start();
     }
 
     /** One file on the clipboard, as the file manager copies it. */

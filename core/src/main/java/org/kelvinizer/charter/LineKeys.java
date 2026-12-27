@@ -15,7 +15,7 @@ import java.util.List;
  * Changing the value at the playhead changes the base while the channel has no keyframe, else keys the playhead.
  */
 final class LineKeys {
-    private static final float EPS = 0.002f, MIN_GAP = 1f / 64f;
+    private static final float EPS = 0.002f;
     private static final Comparator<Doc.Ev> BY_START = (a, b) -> Float.compare(a.start, b.start);
 
     private LineKeys() {
@@ -106,17 +106,6 @@ final class LineKeys {
         Doc.Ev x = a != null ? a : c;
         if (x != null) list.remove(x);
         return x != null || lone != null;
-    }
-
-    /** @return {lo, hi}: how far keyframe {@code b} may move without passing its neighbours. */
-    static float[] range(List<Doc.Ev> list, float b) {
-        float lo = Float.NEGATIVE_INFINITY, hi = Float.POSITIVE_INFINITY;
-        for (Doc.Ev e : list) {
-            if (e.end == e.start) continue;
-            if (at(e.end, b)) lo = Math.max(lo, e.start + MIN_GAP);
-            if (at(e.start, b)) hi = Math.min(hi, e.end - MIN_GAP);
-        }
-        return new float[]{lo, hi};
     }
 
     /**

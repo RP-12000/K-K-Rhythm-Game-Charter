@@ -11,19 +11,21 @@ import java.util.Locale;
 /**
  * 事件区（新制谱器，照 rpe-next 的思路）：音符区右边，和音符区用同一条竖着的时间轴。一条线一组（天线、地线并排，再加上
  * 显示着的浪花，Kelvin 2026-12-11），这一个对象画其中一组；每个事件通道一列，
- * 事件画成色块，里面画缓动曲线，虚线是事件外的基础值，横线是拍。点色块选中（音符区那块换成事件编辑页，Shift / Ctrl 点相邻
- * 的事件一起选），拖色块
+ * 事件画成色块，里面画缓动曲线，虚线是事件外的基础值，横线是拍。点色块选中（音符区那块换成事件编辑页，Ctrl 点 = 多选，
+ * 可以跨列跨线，Shift 点 = 一直选到那一段，Ctrl 拖过几列 = 框选，见 {@link EventClip}），拖色块
  * 整段挪，拖上下两头改起止拍，右键删掉；在空白处双击 = 在那一拍记一个关键帧。垂判全场共用，在底部时间轴的「垂判」
  * 一行（原来的「场地」行，Kelvin 2026-12-10）。音符区左上角选天线还是地线，这里就只显示那一组（Kelvin 2026-12-11）；
  * 组的上面一排按钮是母线和每条轨道：勾上的轨道在「高度」列各画一条轨迹（颜色和按钮下的色条一样），K 和调线改的是
  * 亮着的那个（母线，或最后勾上的轨道，Ctrl 点按钮或点轨迹上的圆点也换成它）。选中一个音符时整个事件区就是它自己的一组
- * （位置、角度、透明，有的再加横移、尾长；Kelvin 2026-12-11），上面空出一块放它的类型、轨道、判定拍等。
+ * （位置、轨道、角度、透明，有的再加尾长；Kelvin 2026-12-11），上面空出一块放它的类型、判定拍等。
+ * 键的轨道只在「轨道」列填：没有事件时列顶上一个数，有事件时填在事件里（Kelvin 2026-12-25）。
  *
  * <p>The event area, right of the note area on the same vertical time axis, one group per line (天线 and 地线 side by
  * side, then each 浪花 shown); this draws one group, one column per event channel, each event a block with its
  * easing curve (the dashed line is the base outside the events). A click picks an event for the 事件 card, a drag
- * moves it (its two ends change its start and end), a right click deletes it, a double click on empty space keys
- * that beat. 垂判 is in the timeline's 垂判 row at the bottom. Only the lines the note area shows get a group. The row
+ * moves it (its two ends change its start and end; where two events touch, the picked one's), a right click deletes
+ * it, a double click on empty space keys that beat. 垂判 is in the timeline's 垂判 row at the bottom. Only the lines
+ * the note area shows get a group. The row
  * on top of a 天线 / 地线 group holds 母线 and a button per lane: each ticked lane draws its track in the 高度 column
  * in its own colour, and K and 调线 act on the lit one (母线, or the lane last ticked; Ctrl + click on a button or a
  * click on a dot of a track makes it that one). With one note selected the whole area is that note's group, its own
@@ -52,11 +54,11 @@ final class EventArea {
     private int code;
     private int[] kinds = {};
     private float cx0, colW;
+    /** A press in the 「轨道」 column's own field ({@link #oneLane}) is not the column's. */
+    private boolean onField;
     /** The event under the pointer this frame: its channel, how a press grabs it, and whose it is (母线 or a lane). */
     private Doc.Ev hotEv;
     private int hotKind, hotMode, hotLane;
-    /** The lane row's buttons as last drawn: lane id ({@link Chan#NO_LANE} = 母线) → {x, y, w, h}. */
-    private final java.util.HashMap<Integer, float[]> buttons = new java.util.HashMap<>();
 
     EventArea(EditorScreen ed) {
         this.ed = ed;
@@ -74,20 +76,6 @@ final class EventArea {
 
     float colX(int i) {
         return cx0 + i * (colW + GAP);
-    }
-
-    int code() {
-        return code;
-    }
-
-    /** @return the button of lane {@code id} ({@link Chan#NO_LANE} = 母线) as last drawn: {x, y, w, h}, or null. */
-    float[] button(int id) {
-        return buttons.get(id);
-    }
-
-    /** @return the middle x of column {@code i} as last drawn. */
-    float colMid(int i) {
-        return colX(i) + colW * 0.5f;
     }
 
     /** Draws the group of line {@code line} (天线, 地线 or a 浪花's uid). */
@@ -114,7 +102,6 @@ final class EventArea {
         kinds = Chan.kinds(d, code);
         if (only >= 0) kinds = new int[]{only};
         else if (pick != null) kinds = pick;
-        buttons.clear();
         String title = "事件 · " + ed.lineName(code);
         boolean ph = Gfx.PHONE && g.zoom == 1f;     // bigger text and lane buttons (Kelvin 2026-12-19)
         int ts = ph ? 16 : 13;
@@ -138,6 +125,7 @@ final class EventArea {
         hotKind = -1;
         hotMode = G_NONE;
         hotLane = Chan.lane;
+        onField = false;
         for (int i = 0; i < kinds.length; i++) {
             int k = kinds[i];
             float cx = colX(i);
@@ -155,6 +143,7 @@ final class EventArea {
             float bx = vx(cx, base, r[0], r[1]);
             g.dashed(bx, top, bx, bot, 1f, 4f, Chan.color(k), 0.35f);
             blocks(k, list, null, 0f, cx, r[0], r[1], top, bot, inCol);
+            if (code > 0 && Chan.oneLane(d.byUid(code), k)) oneLane(d.byUid(code), cx, top);
         }
         Doc.DNote key = code > 0 ? d.byUid(code) : null;
         if (key != null && !Chan.tide(key)) {   // a key: its judgement divides, after it hatched (Kelvin 2026-12-19)
@@ -172,7 +161,7 @@ final class EventArea {
                 if (bx > ax) g.line(ax, ay, bx, by, 1f, Gfx.INK2, 0.16f);
             }
             g.line(x0, jy, x1, jy, 1.4f, Gfx.SYNC);
-            g.text("判定", x1 - 2f, jy - 8f, 10, Gfx.SYNC, 2);
+            g.text("判定 · " + Chan.show(Chan.OFF, d.home(key)).trim(), x1 - 2f, jy - 8f, 10, Gfx.SYNC, 2);
         }
         float py = ed.vPlay;
         g.line(x + 2f, py, x + w - 2f, py, 1.6f, Gfx.INK1);
@@ -199,6 +188,17 @@ final class EventArea {
             boolean ph = Gfx.PHONE && g.zoom == 1f;
             g.text(Integer.toString(Math.round(b)), cx + 3f, yy - (ph ? 9f : 7f), ph ? 13 : 9, Gfx.INK3);
         }
+    }
+
+    /**
+     * The 「轨道」 of a key without events, typed at the top of its column (Kelvin 2026-12-25: one 轨道, no second
+     * place to fill it in); with events the numbers are in them.
+     */
+    private void oneLane(Doc.DNote n, float cx, float top) {
+        float h = Gfx.PHONE ? 32f : 26f, shown = Chan.laneAt(ed.s.doc, n, 0f);
+        float v = ed.im.num(new Im.Pair("ea-lane-of", n.uid), cx + 2f, top + 4f, colW - 4f, h, shown, "轨");
+        onField = ed.im.hover(cx, top, colW, h + 8f);
+        if (!Float.isNaN(v) && v != shown) ed.insp.putLane(n, v);
     }
 
     /** @return the lowest and highest value of a channel: its base and its events' ends (at least 2 apart). */
@@ -230,7 +230,7 @@ final class EventArea {
             Doc.Ev e = list.get(j);
             float y0 = ed.vy(e.end), y1 = ed.vy(e.start);
             if (y1 < top - 8f || y0 > bot + 8f) continue;
-            boolean sel = r != null && j >= r[0] && j <= r[1];
+            boolean sel = r != null && j >= r[0] && j <= r[1] || ed.clips.marked(e);
             Color cc = sel ? Gfx.SYNC : c;
             if (e.end > e.start) {
                 g.rect(cx + 1f, y0, colW - 2f, y1 - y0, c, sel ? 0.26f : 0.13f);
@@ -248,14 +248,53 @@ final class EventArea {
                 g.tri(mx - 5f, y1, mx, y1 - 5f, mx + 5f, y1, cc, 1f);
                 g.tri(mx - 5f, y1, mx, y1 + 5f, mx + 5f, y1, cc, 1f);
             }
+            if (e.locked) {                                     // 锁定 (Kelvin 2026-12-26): a small lock beside it
+                if (e.end > e.start) lockIcon(g, cx + colW - 14f, y0 + 3f, cc);
+                else lockIcon(g, Math.min(vx(cx, at(ml, mb, e.start) + e.to, lo, hi) + 7f, cx + colW - 12f), y1 - 6f, cc);
+            }
             if (inCol && grab == G_NONE && im.my >= y0 - EDGE && im.my <= y1 + EDGE) {
                 hotEv = e;
                 hotKind = k;
                 hotLane = Chan.lane;
-                hotMode = e.end <= e.start ? G_BODY : Math.abs(im.my - y0) < EDGE ? G_END
-                    : Math.abs(im.my - y1) < EDGE ? G_START : G_BODY;
+                hotMode = edge(e);
             }
         }
+        if (!inCol || grab != G_NONE || r == null || r[0] != r[1] || r[0] >= list.size() || adding()) return;
+        // the picked event keeps its own ends where another one touches it (Kelvin 2026-12-25)
+        Doc.Ev e = list.get(r[0]);
+        if (hotEv != null && hotEv != e && keeps(e, hotEv)) {
+            hotEv = e;
+            hotMode = edge(e);
+        }
+    }
+
+    /** Draws a lock 10 wide and 12 high, top left at {@code x}, {@code y}: a ring on a small body. */
+    static void lockIcon(Gfx g, float x, float y, Color c) {
+        g.circle(x + 5f, y + 4.5f, 3f, 1.6f, c);
+        g.rrect(x + 0.5f, y + 5f, 9f, 7f, 1.5f, c);
+    }
+
+    /** @return how a press at the pointer grabs event {@code e}: by its nearer end, or whole. */
+    private int edge(Doc.Ev e) {
+        float end = Math.abs(ed.im.my - ed.vy(e.end)), start = Math.abs(ed.im.my - ed.vy(e.start));
+        if (e.end <= e.start || Math.min(end, start) >= EDGE) return G_BODY;
+        return end <= start ? G_END : G_START;
+    }
+
+    /**
+     * @return true when the pointer is at an end of the picked event {@code e}, which {@code other} touches: inside
+     *         {@code e}, or past its end by less than half of {@code other}, so a short neighbour can still be picked.
+     */
+    private boolean keeps(Doc.Ev e, Doc.Ev other) {
+        float my = ed.im.my, y0 = ed.vy(e.end), y1 = ed.vy(e.start);
+        float past = Math.max(y0 - my, my - y1);
+        if (past <= 0f) return edge(e) != G_BODY || e.end <= e.start;
+        return past < Math.min(EDGE, (ed.vy(other.start) - ed.vy(other.end)) * 0.5f);
+    }
+
+    /** @return true while a press adds to the picked events (Shift, Ctrl or a 多选 button). */
+    private boolean adding() {
+        return ed.im.shift || ed.im.ctrl || ed.evMulti || ed.multiOn();
     }
 
     /**
@@ -346,7 +385,8 @@ final class EventArea {
             im.cursor(hotMode == G_START || hotMode == G_END ? Cursor.SystemCursor.VerticalResize
                 : Cursor.SystemCursor.Hand);
         }
-        if (im.pressed && !im.rightPressed && in && grab == G_NONE && im.active == null && !im.popupOpen()) {
+        if (im.pressed && !im.rightPressed && in && grab == G_NONE && im.active == null && !im.popupOpen()
+            && !onField) {
             im.active = GRAB;
             long now = TimeUtils.millis();
             wasCode = ed.evCode;
@@ -357,6 +397,8 @@ final class EventArea {
             lastX = im.mx;
             lastY = im.my;
             int col = column(im.mx);
+            boolean add = adding();
+            java.util.ArrayList<EventClip.Mark> was = add && hotEv != null ? ed.clips.picked() : null;
             if (hotEv != null) {
                 if (hotLane != Chan.lane) {                       // a dot of another track: act on that one
                     Chan.lane = hotLane;
@@ -364,8 +406,9 @@ final class EventArea {
                 }
                 List<Doc.Ev> list = Chan.list(s.doc, code, hotKind);
                 int j = list.indexOf(hotEv);
-                if ((im.shift || im.ctrl) && ed.evCode == code && ed.evKind == hotKind && ed.evIdx >= 0) {
-                    extend(list, j, im.shift);
+                if (add && !was.isEmpty()) {
+                    if (im.shift && ed.evCode == code && ed.evKind == hotKind) extend(list, j);
+                    else ed.clips.toggle(was, code, hotKind, hotEv);
                     return;
                 }
                 aim(hotKind, j);                                // the editor opens on release
@@ -376,7 +419,7 @@ final class EventArea {
                 gKind = hotKind;
                 gS = hotEv.start;
                 gE = hotEv.end;
-            } else if (im.ctrl && col >= 0) {                     // Ctrl + drag: a stretch of this column
+            } else if (im.ctrl && col >= 0) {                     // Ctrl + drag: a stretch of this column (or more)
                 grab = G_RANGE;
                 gCol = col;
                 gKind = kinds[col];
@@ -385,7 +428,7 @@ final class EventArea {
                 add(kinds[col], ed.snap(ed.vBeat(im.my)));
             } else {
                 ed.evCode = code;                       // K and 调线 act on this line now
-                ed.evIdx = -1;
+                ed.pickEv(-1);
                 // a finger has no wheel: dragging the empty part moves the time; resting on it 0.5 s first draws a
                 // new event as Ctrl + drag does (Kelvin 2026-12-19 「长按空白位置0.5秒开始拖动」)
                 if (Gfx.PHONE && col >= 0) {
@@ -406,7 +449,7 @@ final class EventArea {
             if (hotEv != null) {
                 s.mark();
                 Chan.list(s.doc, code, hotKind).remove(hotEv);
-                ed.evIdx = -1;
+                ed.pickEv(-1);
                 s.changed(false);
             }
         }
@@ -443,11 +486,16 @@ final class EventArea {
         }
         if (grab == G_RANGE) {
             float b = ed.snap(ed.vBeat(im.my)), y0 = ed.vy(Math.max(b, gS)), y1 = ed.vy(Math.min(b, gS));
-            ed.g.rect(colX(gCol), y0, colW, y1 - y0, Gfx.SYNC, 0.18f);
-            ed.g.stroke(colX(gCol), y0, colW, y1 - y0, 2f, 1.4f, Gfx.SYNC);
+            int to = column(im.mx);
+            if (to < 0) to = im.mx < colX(0) ? 0 : kinds.length - 1;
+            int c0 = Math.min(gCol, to), c1 = Math.max(gCol, to);
+            float gx = colX(c0), gw = colX(c1) + colW - gx;
+            ed.g.rect(gx, y0, gw, y1 - y0, Gfx.SYNC, 0.18f);
+            ed.g.stroke(gx, y0, gw, y1 - y0, 2f, 1.4f, Gfx.SYNC);
             if (im.released || !im.down) {
                 grab = G_NONE;
-                range(gKind, Math.min(b, gS), Math.max(b, gS));
+                if (c0 == c1) range(gKind, Math.min(b, gS), Math.max(b, gS));
+                else box(c0, c1, Math.min(b, gS), Math.max(b, gS));
             }
         } else if (grab == G_PAN) {
             float to = Math.max(0f, ed.beat + gBeat - ed.vBeat(im.my));
@@ -476,24 +524,10 @@ final class EventArea {
         ed.pickEv(idx);
     }
 
-    /**
-     * Shift + click: the picked events run to event {@code j}; Ctrl + click: event {@code j} joins them when it is next
-     * to them (Kelvin 2026-12-11 「只能选择相邻的」).
-     */
-    void extend(List<Doc.Ev> list, int j, boolean shift) {
+    /** Shift + click: the picked events of this column run to event {@code j}. */
+    void extend(List<Doc.Ev> list, int j) {
         int[] r = ed.evRange(list.size());
-        int lo = r[0], hi = r[1];
-        if (shift) {
-            lo = Math.min(lo, j);
-            hi = Math.max(hi, j);
-        } else if (j == lo - 1) {
-            lo = j;
-        } else if (j == hi + 1) {
-            hi = j;
-        } else if (j < lo || j > hi) {
-            ed.im.toast("只能选相邻的事件（Shift 点 = 一直选到那一段）");
-            return;
-        }
+        int lo = Math.min(r[0], j), hi = Math.max(r[1], j);
         ed.evIdx = j;
         ed.evLo = lo;
         ed.evHi = hi;
@@ -537,20 +571,24 @@ final class EventArea {
             if (on && i > 0) g.rect(bx + 5f, y + bh - 5f, bw - 10f, 2f, c);
             g.text(i == 0 ? "母线" : EditorScreen.laneName(id), bx + bw * 0.5f, y + bh * 0.5f - 1f, size,
                 lit || on ? Gfx.INK1 : Gfx.INK3, 1);
-            buttons.put(id, new float[]{bx, y, bw, bh});
             if (hv) im.cursor(Cursor.SystemCursor.Hand);
             if (!im.click(new Im.Pair("ea-lane" + code, id), bx, y, bw, bh)) continue;
             pickLane(id, i == 0, im.ctrl || im.shift);
         }
     }
 
-    /** Picks 母线 or lane {@code id} for the height columns ({@code more}: ticks it beside the others). */
+    /**
+     * Picks 母线 or lane {@code id} for the height columns ({@code more}: ticks it beside the others); this group's line
+     * is then the one last clicked, which K and a paste go on.
+     */
     private void pickLane(int id, boolean whole, boolean more) {
         if (whole) Chan.lane = Chan.NO_LANE;
         else Chan.tick(id, more);
+        if (ed.evCode > 0 && ed.evShown()) return;                  // a 浪花's event stays open
         boolean height = ed.evKind <= Chan.LOW || Chan.lift(ed.evKind);
-        if ((ed.evCode == Chan.LINE_UP || ed.evCode == Chan.LINE_LOW) && height) {
-            ed.evKind = Chan.kinds(ed.s.doc, ed.evCode)[0];
+        if (ed.evCode != code || height) {
+            ed.evCode = code;
+            ed.evKind = Chan.kinds(ed.s.doc, code)[0];
             ed.evIdx = -1;
         }
     }
@@ -614,7 +652,7 @@ final class EventArea {
         int lo = -1, hi = -1;
         for (int i = 0; i < list.size(); i++) {
             Doc.Ev e = list.get(i);
-            if (e.end > b0 && e.start < b1 || e.start == e.end && e.start >= b0 && e.start <= b1) {
+            if (hit(e, b0, b1)) {
                 if (lo < 0) lo = i;
                 hi = i;
             }
@@ -632,10 +670,29 @@ final class EventArea {
             ed.pickEv(list.indexOf(e));
             s.changed(false);
         } else {
-            ed.evIdx = ed.evLo = lo;
+            ed.pickEv(lo);
             ed.evHi = hi;
         }
         ed.openEv();
+    }
+
+    /** Ctrl + drag over several columns: every event of columns {@code c0} … {@code c1} in those beats is picked. */
+    void box(int c0, int c1, float b0, float b1) {
+        java.util.ArrayList<EventClip.Mark> all = new java.util.ArrayList<>();
+        for (int i = c0; i <= c1; i++) {
+            List<Doc.Ev> list = Chan.list(ed.s.doc, code, kinds[i]);
+            if (list == null) continue;
+            for (Doc.Ev e : list) {
+                if (hit(e, b0, b1)) all.add(new EventClip.Mark(code, kinds[i], Chan.lane, e));
+            }
+        }
+        if (all.isEmpty()) ed.im.toast("框住的几列里这一段没有事件");
+        else ed.clips.set(all);
+    }
+
+    /** @return true when {@code e} is at least partly in beats {@code b0} … {@code b1}. */
+    private static boolean hit(Doc.Ev e, float b0, float b1) {
+        return e.end > b0 && e.start < b1 || e.start == e.end && e.start >= b0 && e.start <= b1;
     }
 
     /** A double click on empty space: a keyframe at beat {@code b}. */
@@ -666,8 +723,9 @@ final class EventArea {
     /** The hovered event's beats and values, left of the pointer. */
     private void tip(Doc.Ev e, int kind) {
         Gfx g = ed.g;
+        float zero = Chan.zero(ed.s.doc, code, kind);
         String t = String.format(Locale.ROOT, "%s → %s 拍 · %s → %s", Im.fmt(e.start), Im.fmt(e.end),
-            Chan.show(kind, e.from), Chan.show(kind, e.to));
+            Chan.show(kind, e.from + zero), Chan.show(kind, e.to + zero));
         float tw = g.width(t, 12) + 16f, tx = ed.im.mx - tw - 14f, ty = ed.im.my - 12f;
         g.box(tx, ty, tw, 24f, 4f, Gfx.BAR2, Gfx.SEL_LINE);
         g.text(t, tx + 8f, ty + 12f, 12, Gfx.INK1);

@@ -56,6 +56,8 @@ public final class Library {
     /** 回溯: at most one copy of a chart per this many ms. */
     static final long BACKUP_GAP_MS = 5 * 60 * 1000L;
     private static final String VIEW_FILE = "last-view.properties";
+    /** Beside a chart's backup, in place of its {@code .json}: the {@code song.json} the chart was written on. */
+    static final String TEMPO_EXT = ".song.json";
 
     /** One song folder. */
     public static final class Song {
@@ -90,7 +92,7 @@ public final class Library {
          * {@code assets/Introduction}), edited in place with its music; listed last, never trashed.
          */
         public boolean tutorial;
-        /** Listed under 练习谱 below the singles (Kelvin 2026-11-02): see {@link #PRACTICE}. */
+        /** Listed under 练习谱 below the singles (Kelvin 2026-11-02): see {@link #PRACTICE_DIR}. */
         public boolean practice;
         /** Jacket texture, loaded on first use by the screens (GL thread). */
         public Texture jacketTex;
@@ -237,17 +239,16 @@ public final class Library {
     // ================================================================== scanning
 
     /**
-     * Song folders the Charter does not list (Kelvin 2026-11-01): the old main-line placeholders Song 1–5. Their
-     * folders stay in the game's Charts; the Charter only leaves them out of its list.
+     * Song folders the Charter does not list (Kelvin 2026-11-01): the old main-line placeholders Song 1–5,
+     * and since 2026-12-22 the main line's Aleph-0 and marsh mally. Their folders stay in the game's Charts; the
+     * Charter only leaves them out of its list.
      */
     static final java.util.Set<String> HIDDEN = new java.util.HashSet<>(java.util.Arrays.asList(
-        "Song 1", "Song 2", "Song 3", "Song 4", "Song 5"));
+        "Song 1", "Song 2", "Song 3", "Song 4", "Song 5", "Aleph-0", "marsh mally"));
     /**
-     * 练习谱 (Kelvin 2026-11-02): the main-line songs in the game's Charts, listed apart from the singles, together
-     * with the songs in the Charter's own {@code practice/} folder and the tutorial (last).
+     * 练习谱 (Kelvin 2026-11-02), listed apart from the singles: the songs in this folder of the Charter's, which are
+     * not in the game, and the tutorial (last).
      */
-    static final java.util.List<String> PRACTICE = java.util.Arrays.asList("Aleph-0", "marsh mally");
-    /** The Charter's folder of practice songs that are not in the game (Altale). */
     static final String PRACTICE_DIR = "practice";
 
     /** Re-reads the folder list and every song's headers; counts notes on a worker thread. */
@@ -256,19 +257,15 @@ public final class Library {
         songs.clear();
         FileHandle[] dirs = charts.list();
         java.util.Arrays.sort(dirs, (a, b) -> a.name().compareToIgnoreCase(b.name()));
-        boolean selfTest = System.getProperty("kk.autotest") != null;   // the test copy still uses them
         ArrayList<Song> practice = new ArrayList<>();
         for (FileHandle d : dirs) {
-            if (!d.isDirectory() || !selfTest && HIDDEN.contains(d.name())) continue;
-            Song s = readSong(d);
-            s.practice = !selfTest && PRACTICE.contains(d.name());
-            (s.practice ? practice : songs).add(s);
+            if (!d.isDirectory() || HIDDEN.contains(d.name())) continue;
+            songs.add(readSong(d));
         }
-        practice.sort((a, b) -> PRACTICE.indexOf(a.id) - PRACTICE.indexOf(b.id));
         FileHandle[] own = home.child(PRACTICE_DIR).list();
         java.util.Arrays.sort(own, (a, b) -> a.name().compareToIgnoreCase(b.name()));
         for (FileHandle d : own) {
-            if (!d.isDirectory() || selfTest) continue;
+            if (!d.isDirectory()) continue;
             Song s = readSong(d);
             s.practice = true;
             practice.add(s);
@@ -278,7 +275,7 @@ public final class Library {
         if (tut != null) {
             Song s = readSong(tut);
             s.tutorial = true;
-            s.practice = !selfTest;
+            s.practice = true;
             songs.add(s);
         }
         final ArrayList<Song> list = new ArrayList<>(songs);
@@ -323,6 +320,11 @@ public final class Library {
     }
 
     private Song readSong(FileHandle dir) {
+        try {
+            if (OldNames.fix(home.file(), dir.file())) Gdx.app.log("Charter", dir.name() + ": old chart names changed");
+        } catch (IOException | RuntimeException e) {        // it is then read by its old names, as before
+            Gdx.app.error("Charter", dir.name() + ": old chart names stay: " + e);
+        }
         Song s = new Song(dir);
         s.audio = ChartMapper.findMusic(dir);
         s.jacket = ChartMapper.findJacket(dir);
@@ -543,13 +545,66 @@ public final class Library {
         long now = System.currentTimeMillis();
         if (!first && last != null && now - last < BACKUP_GAP_MS) return false;
         try {
-            f.copyTo(home.child("backups").child(s.id).child(f.nameWithoutExtension() + "-" + stamp() + ".json"));
+            copyToBackups(s, f);
             backedUp.add(f.path());
             lastBackup.put(f.path(), now);
             return first;
         } catch (Exception e) {
             Gdx.app.error("Charter", "backup failed: " + e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * 拉取 (Kelvin 2026-12-22): puts the chart file {@code from} in the place of difficulty {@code d}; what was there
+     * always goes to backups first, where the editor's 回溯 lists it. With {@code tempo} the song also takes that
+     * song's title, artist, BPM and offset (its song.json is backed up too); music and jacket are filled in from
+     * {@code from}'s folder when the song has none.
+     */
+    void replaceChart(Song s, Difficulty d, FileHandle from, SongInfo tempo) throws IOException {
+        FileHandle old = home.child("backups").child(s.id), sj = s.dir.child(SONG_JSON);
+        FileHandle to = s.diffs[d.ordinal()].exists() ? s.diffs[d.ordinal()].file : s.dir.child(d.fileName(s.oldNames));
+        if (to.exists()) copyToBackups(s, to);
+        if (tempo != null) {
+            String was = sj.exists() ? sj.readString("UTF-8") : null;
+            if (was != null) sj.copyTo(old.child("song-" + stamp() + ".json"));
+            sj.writeString(tempo.mergeInto(was), false, "UTF-8");
+        }
+        from.copyTo(to);
+        FileHandle music = ChartMapper.findMusic(from.parent()), jacket = ChartMapper.findJacket(from.parent());
+        if (s.audio == null && music != null) music.copyTo(s.dir.child(music.name()));
+        if (s.jacket == null && jacket != null) jacket.copyTo(s.dir.child(jacket.name()));
+    }
+
+    /** Copies the chart {@code f} into the song's backups, with the {@code song.json} it runs on beside it. */
+    private void copyToBackups(Song s, FileHandle f) {
+        FileHandle dir = home.child("backups").child(s.id), sj = s.dir.child(SONG_JSON);
+        String name = f.nameWithoutExtension() + "-" + stamp();
+        f.copyTo(dir.child(name + ".json"));
+        if (sj.exists()) sj.copyTo(dir.child(name + TEMPO_EXT));
+    }
+
+    /**
+     * @return the song values the backup {@code f} of a chart was written on, or null when nobody noted them: those
+     *         beside it, else (a copy older than 2026-12-23) the song.json that was replaced first after it
+     */
+    SongInfo songOf(FileHandle f) {
+        String name = f.nameWithoutExtension();
+        FileHandle beside = f.sibling(name + TEMPO_EXT), next = null;
+        if (!beside.exists() && name.matches(".+-\\d{8}-\\d{6}")) {
+            String at = "song" + name.substring(name.length() - 16);
+            for (FileHandle x : f.parent().list()) {
+                String n = x.nameWithoutExtension();
+                if (n.matches("song-\\d{8}-\\d{6}") && n.compareTo(at) >= 0
+                    && (next == null || n.compareTo(next.nameWithoutExtension()) < 0)) next = x;
+            }
+        }
+        FileHandle from = beside.exists() ? beside : next;
+        if (from == null) return null;
+        try (java.io.InputStream in = from.read()) {
+            return SongInfo.read(in);
+        } catch (IOException | RuntimeException e) {
+            return null;
         }
     }
 
@@ -652,37 +707,96 @@ public final class Library {
      * {@code " 3"}…, so nothing here is overwritten. Blocks: call it off the GL thread, then {@link #scan()}.
      */
     public ChartPackImporter.Result importPack(File src) throws IOException {
+        return importPack(src, src.getName());
+    }
+
+    /** {@link #importPack(File)} for a zip whose charts at the top belong to a song called {@code name}. */
+    ChartPackImporter.Result importPack(File src, String name) throws IOException {
         if (src.isDirectory()) return ChartPackImporter.importFolder(src, null, charts.file(), false, HIDDEN);
-        return ChartPackImporter.importZip(new FileInputStream(src), src.getName(), charts.file(), false, HIDDEN);
+        return ChartPackImporter.importZip(new FileInputStream(src), name, charts.file(), false, HIDDEN);
     }
 
     /**
      * 分享 (Kelvin 2026-12-17): zips the whole song folder (charts, song.json, music, jacket) as {@code <id>/…}, the
-     * way 导入谱面 reads it, into {@code share/<id>.zip} here (written again each time). Blocks: call it off the GL
-     * thread.
+     * way 导入谱面 reads it, into {@code share/<id>.zip} here (written again each time). Charts under the old file
+     * names (Surface.json…) go in under today's, which the chart library and the game look for. Blocks: call it off
+     * the GL thread.
      */
     public File packSong(Song s) throws IOException {
         FileHandle out = home.child("share").child(s.id + ".zip");
         out.parent().mkdirs();
         try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(out.write(false))) {
-            zipInto(z, s.dir, s.id + "/");
+            zipInto(z, s.dir, s.id + "/", s.oldNames);
         }
         return out.file();
     }
 
-    private static void zipInto(java.util.zip.ZipOutputStream z, FileHandle dir, String prefix) throws IOException {
+    /**
+     * 同步到游戏 (Kelvin 2026-12-24: one chart, not the song): zips the song folder with chart {@code d} alone, and beside
+     * it that chart's own song values ({@link SongInfo#OWN_EXT}), which tell the game's importer to leave the song's
+     * other charts as they are. Into {@code share/}, where Android's provider hands it on. Blocks: call it off the GL
+     * thread.
+     */
+    public File packChart(Song s, Difficulty d) throws IOException {
+        FileHandle chart = s.diffs[d.ordinal()].file, song = s.dir.child(SongInfo.FILE_NAME);
+        String name = d.fileName(), base = name.substring(0, name.length() - 5);
+        FileHandle out = home.child("share").child(s.id + " - " + base + ".zip");
+        out.parent().mkdirs();
+        try (java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(out.write(false))) {
+            zipFile(z, chart, s.id + "/" + name);
+            if (song.exists()) zipFile(z, song, s.id + "/" + base + SongInfo.OWN_EXT);
+            else {                                            // an old chart that carries its song values itself
+                z.putNextEntry(new java.util.zip.ZipEntry(s.id + "/" + base + SongInfo.OWN_EXT));
+                z.write(SongInfo.of(ChartMapper.read(chart)).mergeInto(null)
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                z.closeEntry();
+            }
+            for (FileHandle f : s.dir.list()) {
+                if (!f.isDirectory() && !isChart(f.name()) && !f.name().endsWith(SongInfo.OWN_EXT)) {
+                    zipFile(z, f, s.id + "/" + f.name());
+                }
+            }
+        }
+        return out.file();
+    }
+
+    private static boolean isChart(String name) {
+        for (Difficulty d : Difficulty.values()) {
+            if (name.equalsIgnoreCase(d.fileName()) || name.equalsIgnoreCase(d.oldFileName())) return true;
+        }
+        return false;
+    }
+
+    private static void zipInto(java.util.zip.ZipOutputStream z, FileHandle dir, String prefix, boolean oldNames)
+        throws IOException {
         for (FileHandle f : dir.list()) {
             if (f.isDirectory()) {
-                zipInto(z, f, prefix + f.name() + "/");
+                zipInto(z, f, prefix + f.name() + "/", false);
                 continue;
             }
-            z.putNextEntry(new java.util.zip.ZipEntry(prefix + f.name()));
-            try (java.io.InputStream in = f.read()) {
-                byte[] buf = new byte[1 << 16];
-                for (int n; (n = in.read(buf)) > 0; ) z.write(buf, 0, n);
-            }
-            z.closeEntry();
+            String name = oldNames ? newName(f.name()) : f.name();
+            if (name == null) continue;
+            zipFile(z, f, prefix + name);
         }
+    }
+
+    private static void zipFile(java.util.zip.ZipOutputStream z, FileHandle f, String name) throws IOException {
+        z.putNextEntry(new java.util.zip.ZipEntry(name));
+        try (java.io.InputStream in = f.read()) {
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) z.write(buf, 0, n);
+        }
+        z.closeEntry();
+    }
+
+    /**
+     * @return today's name of the file {@code name} in a folder with the old chart names, or null for a chart such a
+     *         folder does not use (a Medium.json, which would take the place of its Shallow.json)
+     */
+    static String newName(String name) {
+        for (Difficulty d : Difficulty.values()) if (name.equalsIgnoreCase(d.oldFileName())) return d.fileName();
+        for (Difficulty d : Difficulty.values()) if (name.equalsIgnoreCase(d.fileName())) return null;
+        return name;
     }
 
     /** @return the listed song in folder {@code id}, or null */

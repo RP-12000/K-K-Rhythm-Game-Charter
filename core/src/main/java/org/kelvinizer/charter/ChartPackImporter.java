@@ -65,13 +65,7 @@ public final class ChartPackImporter {
             try (InputStream src = in; OutputStream out = new FileOutputStream(tmp)) {
                 copy(src, out);
             }
-            try {
-                unzip(tmp, dir, null);
-            } catch (IllegalArgumentException e) {
-                // names that are not UTF-8: zips made by Windows' own "send to compressed folder" use GBK there
-                deleteTree(dir);
-                unzip(tmp, dir, Charset.forName("GBK"));
-            }
+            unpack(tmp, dir);
             return importFolder(dir, stripZip(name), charts, replace, reserved);
         } finally {
             deleteTree(dir);
@@ -137,7 +131,18 @@ public final class ChartPackImporter {
 
     // ------------------------------------------------------------------ helpers
 
-    private static void findSongs(File dir, int depth, List<File> out) {
+    /** Unpacks {@code zip} into {@code dir}, its names in UTF-8 or GBK. */
+    static void unpack(File zip, File dir) throws IOException {
+        try {
+            unzip(zip, dir, null);
+        } catch (IllegalArgumentException e) {
+            // names that are not UTF-8: zips made by Windows' own "send to compressed folder" use GBK there
+            deleteTree(dir);
+            unzip(zip, dir, Charset.forName("GBK"));
+        }
+    }
+
+    static void findSongs(File dir, int depth, List<File> out) {
         if (holdsCharts(dir)) {
             out.add(dir);
             return;
@@ -189,7 +194,7 @@ public final class ChartPackImporter {
     }
 
     /** Deletes a temporary tree made by this class (never anything in a Charts folder). */
-    private static void deleteTree(File f) {
+    static void deleteTree(File f) {
         File[] subs = f.listFiles();
         if (subs != null) for (File s : subs) deleteTree(s);
         if (f.exists() && !f.delete()) f.deleteOnExit();

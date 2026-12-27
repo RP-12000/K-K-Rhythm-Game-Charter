@@ -17,7 +17,10 @@ interface SeedFs {
 }
 def seedDir = file('seed')
 objects.newInstance(SeedFs).fs.sync {
-  from(new File(gameDir, 'assets/Charts')) { into 'seed/Charts' }
+  from(new File(gameDir, 'assets/Charts')) {
+    into 'seed/Charts'
+    exclude 'Aleph-0/**', 'marsh mally/**'   // not in the Charter any more (Library.HIDDEN)
+  }
   from(new File(gameDir, 'assets/Introduction')) { into 'seed/Introduction' }
   from(new File(gameDir, 'assets')) { include 'fonts/**', 'ParticleEffects/lost.p' }
   into seedDir
@@ -33,7 +36,7 @@ android {
       aidl.setSrcDirs(['src/main/java'])
       renderscript.setSrcDirs(['src/main/java'])
       res.setSrcDirs(['res'])
-      assets.setSrcDirs(['../assets', seedDir, 'once'])
+      assets.setSrcDirs(['../assets', seedDir])
       jniLibs.setSrcDirs(['libs'])
     }
   }
@@ -51,7 +54,7 @@ android {
     minSdkVersion 26
     // 35, not 36: Android 16 ignores the landscape lock on tablets for apps that target 36
     targetSdkVersion 35
-    versionCode 4
+    versionCode 7
     versionName "$projectVersion"
   }
   compileOptions {

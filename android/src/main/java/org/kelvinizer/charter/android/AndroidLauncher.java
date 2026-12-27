@@ -44,16 +44,16 @@ public class AndroidLauncher extends AndroidApplication {
         configuration.useAccelerometer = false;
         configuration.useCompass = false;
         configuration.useWakelock = true; // keep the screen on while listening through a song
-        initialize(new CharterApp(new AndroidPlatform(this), null), configuration);
+        initialize(new CharterApp(new AndroidPlatform(this)), configuration);
     }
+
+    /** The screen as this start found it, for the crash record. */
+    private static String screen = "";
 
     /**
      * Writes any crash to {@code file} before Android closes the app, for the library to show on the next start
      * (Kelvin 2026-12-20: a tablet that is not hers closes when a chart opens, and nobody can read its log).
      */
-    /** The screen as this start found it, for the crash record. */
-    private static String screen = "";
-
     private static void keepCrashes(File file) {
         Thread.UncaughtExceptionHandler before = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread, e) -> {

@@ -114,16 +114,6 @@ final class StatsPanel {
         }
     }
 
-    /** One line for the self-test log. */
-    String summary() {
-        int all = 0, ev = laneEv + scaleEv + cameraEv + lineEv;
-        for (int[] r : notes) all += r[0] + r[1];
-        for (int k = 0; k < 4; k++) ev += noteEv[k];
-        return "notes " + all + ", scored " + scored + ", clicks " + clicks + ", sync " + syncNotes + " on " + syncBeats
-            + " beats, movement events " + noteEv[0] + " (relative " + noteRel[0] + "), events " + ev
-            + ", densest second " + peak;
-    }
-
     private static int row(Doc.DNote n) {
         switch (n.type) {
             case TAP: return 0;

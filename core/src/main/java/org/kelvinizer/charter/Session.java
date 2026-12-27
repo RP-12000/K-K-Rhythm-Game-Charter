@@ -46,17 +46,17 @@ public final class Session {
     public boolean dirty;
     /** Bumped on every change, so screens can cache what they derive from the doc. */
     public int version;
+    /** {@link #version} when the chart was read or last saved. */
+    private int savedVersion;
     /** Selected notes by uid, in selection order. */
     public final LinkedHashSet<Integer> sel = new LinkedHashSet<>();
     /** No lane selected ({@link #laneSel}); 0 is a lane id now (an inserted lane). */
     public static final int NO_LANE = Integer.MIN_VALUE;
     /** Selected lane id ({@link #NO_LANE} = none). */
     public int laneSel = NO_LANE;
-    /** Lanes picked together (Ctrl / Shift on the lane chips) for a partial scale. */
-    public final java.util.TreeSet<Integer> lanePick = new java.util.TreeSet<>();
     /** The line new notes go to. */
     public Line placeLine = Line.LOWER;
-    /** Selected curtain (水帘) by uid (0 = none). */
+    /** Selected veil (漩涡) or curtain (水帘) by uid (0 = none). */
     public int veilSel;
 
     private final ArrayDeque<Doc> undo = new ArrayDeque<>(), redo = new ArrayDeque<>();
@@ -115,18 +115,19 @@ public final class Session {
         StringBuilder note = new StringBuilder();
         boolean threeD = !h.hasNotes;                                  // a 3D chart carries 「keys」, not 「notes」
         // only older files are rewritten: one written by a newer editor is left exactly as it is
-        boolean old = threeD || h.format < ChartMapper.FORMAT_VERSION;
+        int eases = ChartMapper.oldEases(f.read());                    // below 1: read as reversed ones (2026-12-26)
+        boolean old = threeD || h.format < ChartMapper.FORMAT_VERSION || eases > 0 && h.format == ChartMapper.FORMAT_VERSION;
         if (c.sourceFormat() < 4) {
             note.append("旧格式 v").append(c.sourceFormat())
                 .append(" 已换算成现在的坐标（1920×1200，判定线 1080 / 120）。");
         }
         int lost = c.loadReport().veilsDropped();
-        if (lost > 0) note.append("读取时丢掉了 ").append(lost).append(" 块水帘（多边形能用的点不到 3 个）。");
+        if (lost > 0) note.append("读取时丢掉了 ").append(lost).append(" 块水帘或漩涡（多边形能用的点不到 3 个）。");
         int moved = s.doc.reflow();
-        if (moved > 0) note.append("按现在的 BPM 重新对齐了 ").append(moved).append(" 个统一流速的下落。");
+        if (moved > 0) note.append("按流速 BPM 重新对齐了 ").append(moved).append(" 个下落。");
         s.rebuild();
         s.dirty = moved > 0;
-        if (old) s.upgrade(note, threeD, h.format);
+        if (old) s.upgrade(note, threeD, h.format > 0 ? h.format : c.sourceFormat(), eases);
         s.loadNote = note.length() > 0 ? note.toString() : null;
         return s;
     }
@@ -134,17 +135,28 @@ public final class Session {
     /**
      * Writes an old file back as the current version the moment it is opened. A chart whose notes did not
      * survive the conversion is left on disk untouched, so a reader this build does not understand can
-     * never destroy it.
+     * never destroy it; one that has none to begin with (a difficulty not written yet) is converted like the rest.
      */
-    private void upgrade(StringBuilder note, boolean threeD, int fileFormat) {
-        String was = threeD ? "三维谱面" : "旧格式 v" + fileFormat;
-        if (doc.notes.isEmpty()) {
+    private void upgrade(StringBuilder note, boolean threeD, int fileFormat, int eases) {
+        String was = threeD ? "三维谱面" : fileFormat == 6 ? "谱面版本 3.0"
+            : fileFormat == ChartMapper.FORMAT_VERSION ? "谱面版本 4.x" : "旧格式 v" + fileFormat;
+        if (doc.notes.isEmpty() && !blank(file)) {
             note.append(was).append("：读不出音符，没有改写文件，请先别保存。");
             return;
         }
         save();
-        note.append(was).append("，打开时已经转成 ").append(ChartFormatV5.VERSION)
-            .append(" 写回文件（歌名、BPM、offset 写进 song.json），原文件在 backups 文件夹里。");
+        note.append(was).append(fileFormat == ChartMapper.FORMAT_VERSION && !threeD ? "，打开时已经"
+                : "，打开时已经转成 " + ChartFormatV5.VERSION + " ")
+            .append("写回文件").append(fileFormat < 5 ? "（歌名、BPM、offset 写进 song.json）" : eases > 0 ? "" : "，谱面的样子不变")
+            .append(eases > 0 ? "，" + eases + " 段小于 1 的旧缓动换成了反向（0.5 → 2 反向）" : "")
+            .append("，原文件在 backups 文件夹里。");
+    }
+
+    /** @return whether the chart file itself holds an empty {@code notes} list (and nothing under older names). */
+    private static boolean blank(FileHandle f) {
+        String t = f.readString("UTF-8");
+        return java.util.regex.Pattern.compile("\"notes\"\\s*:\\s*\\[\\s*]").matcher(t).find()
+            && !t.contains("\"keys\"") && !t.contains("\"bubbles\"");
     }
 
     // ================================================================== outside edits
@@ -181,7 +193,11 @@ public final class Session {
      * nothing is written until the next save. A file with no {@code song.json} beside it reads this song's.
      */
     public void replaceWith(FileHandle src) throws Exception {
-        SongInfo info = SongInfo.besides(src);
+        replaceWith(src, SongInfo.besides(src));
+    }
+
+    /** {@link #replaceWith(FileHandle)} with the song values {@code info} for the file (null = this song's). */
+    void replaceWith(FileHandle src, SongInfo info) throws Exception {
         if (info == null) info = SongInfo.besides(file);
         Doc d = Doc.fromChart(ChartMapper.read(src.read(), src.name(), info));
         Doc.readRelFlags(d, src);
@@ -205,6 +221,7 @@ public final class Session {
     public void changed(boolean dragging) {
         doc.cleanBindings();
         doc.reflow();
+        doc.settleLanes();
         dirty = true;
         version++;
         if (dragging && System.currentTimeMillis() - lastBuild < DRAG_BUILD_MS) buildPending = true;
@@ -250,7 +267,6 @@ public final class Session {
         // unlimited lanes: an undeclared lane is still a lane (default width)
         if (doc.laneCount > 0) {
             if (laneSel != NO_LANE && doc.lane(laneSel) == null) laneSel = NO_LANE;
-            lanePick.removeIf(id -> doc.lane(id) == null);
         }
         dirty = true;
         version++;
@@ -339,9 +355,10 @@ public final class Session {
         map.put(d.uid, best);
     }
 
-    /** Pairs every doc curtain (水帘) with the one the game built from it (none for a polygon without 3 points). */
+    /** Pairs every doc veil and curtain with the one the game built from it (none for a polygon without 3 points). */
     private void mapVeils() {
         veilMap.clear();
+        mapVeils(doc.veils, chart.veils());
         mapVeils(doc.curtains, chart.curtains());
     }
 
@@ -412,6 +429,8 @@ public final class Session {
      * upload to the chart library is a version).
      */
     public void save() {
+        // the package's own chart, opened and written again (an older format is, at once) but not changed
+        boolean official = version == savedVersion && OfficialCharts.is(lib.home.file(), file.file());
         doc.iterations = Math.max(doc.iterations, Doc.iterationsIn(file));
         lib.backup(song, file);
         try {
@@ -421,6 +440,7 @@ public final class Session {
             file.writeString(doc.toJson(), false, "UTF-8");
         }
         diskStamp = file.lastModified();
+        if (official) OfficialCharts.still(lib.home.file(), file.file());
         lib.shareMeta(song, diff, doc.title, doc.artist, doc.illustrator, doc.bpms);
         // the preview window is set by beat: after a tempo or offset change its ms follow
         // (unchanged keys stay as they are)
@@ -430,5 +450,6 @@ public final class Session {
         d.constant = doc.constant;
         d.notes = doc.notes.size();
         dirty = false;
+        savedVersion = version;
     }
 }
