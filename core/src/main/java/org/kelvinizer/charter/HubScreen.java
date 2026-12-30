@@ -1,5 +1,6 @@
 package org.kelvinizer.charter;
 
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Cursor;
@@ -114,7 +115,10 @@ final class HubScreen implements CharterApp.View {
         }
         Collections.sort(rows, (a, b) -> a.state == SAME != (b.state == SAME) ? (a.state == SAME ? 1 : -1)
             : Long.compare(b.e.time, a.e.time));
-        for (Library.Song s : app.lib.songs) line(ChartHub.clean(s.name()));
+        // the library only takes the package's songs (Kelvin 2026-12-30), so no other local one is offered here
+        for (Library.Song s : app.lib.songs) {
+            if (Gdx.files.internal("seed/Charts/" + s.id + "/song.json").exists()) line(ChartHub.clean(s.name()));
+        }
         for (Line l : board) {
             for (Difficulty d : Difficulty.values()) {
                 if (l.charts[d.ordinal()] != null) continue;

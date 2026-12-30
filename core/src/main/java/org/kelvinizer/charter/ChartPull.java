@@ -15,10 +15,13 @@ import java.util.function.Consumer;
 
 /**
  * 「拉取」（Kelvin 2026-12-22：「能不能在本地也做一个类似的push/pull一样的东西」）：把谱面库里一张谱的最新版换到本地。本地没有这首歌时整首
- * 拿下来；有的话只换这一个难度，原来那份先进备份。两边的 BPM 或偏移不一样时先问，因为它们是整首歌共用的。
+ * 拿下来；有的话只换这一个难度，原来那份先进备份。两边的 BPM 或偏移不一样时先问，因为它们是整首歌共用的。制谱器自带的歌只差偏移时
+ * 不问，一直用自带的偏移（Kelvin 2026-12-27：「这个信息经常出现，有什么解决方法吗」）：音乐是同一个文件，谱面按拍存，旧偏移只是没更新。
  * One 拉取: puts the library's newest version of a chart in place of the local one. A song that is not here comes as
  * a whole; else only this difficulty changes and the old file goes to backups first. Asks before it drops changes
  * nobody uploaded, and when the two songs' tempo or offset differ, because all of a song's difficulties share them.
+ * A song of the package that differs only in the offset is not asked about and runs at the package's: the music is the
+ * same file and notes are stored in beats, so another offset is one from before it was corrected.
  */
 final class ChartPull {
     private final CharterApp app;
@@ -80,6 +83,13 @@ final class ChartPull {
                     app.lib.scan();
                     song = app.lib.song(r.songs.get(0));
                     if (song == null) throw new IOException("这首歌没有出现在曲库里");
+                    SongInfo came = SongInfo.in(song.dir), ours = packaged(song.id);
+                    if (came != null && ours != null && sameTempo(came, ours) && !same(came, ours)) {
+                        FileHandle sj = song.dir.child(SongInfo.FILE_NAME);
+                        takeOffset(came, ours);
+                        sj.writeString(came.mergeInto(sj.readString("UTF-8")), false, "UTF-8");
+                        song = app.lib.rescan(song);
+                    }
                     finish();
                 }));
                 return;
@@ -92,9 +102,17 @@ final class ChartPull {
                 throw new ChartHub.Refused("谱面库里这一版读不出来，本地的没有换。");
             }
             SongInfo theirs = SongInfo.in(chart.parent()), mine = SongInfo.in(song.dir);
+            SongInfo ours = packaged(song.id);
+            // a library version from before the package's offset was corrected does not bring the old one back
+            if (theirs != null && ours != null && sameTempo(theirs, ours)) takeOffset(theirs, ours);
+            // and neither side's is worth a question while all three run at the package's tempo
+            boolean known = mine != null && ours != null && sameTempo(mine, ours)
+                && (theirs == null || sameTempo(theirs, ours));
+            boolean stale = known && !same(mine, ours);
+            if (stale) takeOffset(mine, ours);
             boolean differs = theirs != null && (mine == null || !same(theirs, mine));
             Gdx.app.postRunnable(() -> guarded(() -> {
-                if (!differs) put(chart, null);
+                if (!differs) put(chart, stale ? mine : null);
                 else if (mine == null) put(chart, theirs);
                 else askTempo(chart, theirs, mine);
             }));
@@ -120,9 +138,30 @@ final class ChartPull {
         throw new ChartHub.Refused("谱面库里这个 zip 没有 " + e.diff.fileName() + "。");
     }
 
+    /**
+     * @return the song values of the package's own copy of song {@code id}, or null for a song that people added.
+     *         Its {@code song.json} is in the APK with the charts and in the desktop jar by itself (build.gradle).
+     */
+    private static SongInfo packaged(String id) {
+        try {
+            return SongInfo.in(Gdx.files.internal("seed/Charts/" + id));
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static void takeOffset(SongInfo to, SongInfo from) {
+        to.hasOffset = from.hasOffset;
+        to.offsetMs = from.offsetMs;
+    }
+
     /** @return whether two songs run at the same tempo and offset */
     static boolean same(SongInfo a, SongInfo b) {
-        if (Math.abs(a.offsetMs - b.offsetMs) > 0.01f || !near(a.bpm, b.bpm)) return false;
+        return Math.abs(a.offsetMs - b.offsetMs) <= 0.01f && sameTempo(a, b);
+    }
+
+    private static boolean sameTempo(SongInfo a, SongInfo b) {
+        if (!near(a.bpm, b.bpm)) return false;
         int n = a.bpmList == null ? 0 : a.bpmList.size();
         if (n != (b.bpmList == null ? 0 : b.bpmList.size())) return false;
         for (int i = 0; i < n; i++) {

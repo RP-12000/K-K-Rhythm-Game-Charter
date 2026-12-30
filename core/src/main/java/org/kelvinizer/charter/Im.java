@@ -65,6 +65,9 @@ public final class Im extends InputAdapter {
     private Object focus, focusLost, focusNext;
     private String lostText;
     private boolean focusSeen;
+    /** The press at ({@link #heldX}, {@link #heldY}) waits for the next frame, see {@link #begin}. */
+    private boolean held;
+    private float heldX, heldY;
     private final Rectangle focusRect = new Rectangle();
     private final StringBuilder buf = new StringBuilder();
     private int caret;
@@ -196,19 +199,27 @@ public final class Im extends InputAdapter {
     // ================================================================== frame
 
     public void begin(float delta) {
-        mx = rawX;
-        my = rawY;
+        mx = held ? heldX : rawX;
+        my = held ? heldY : rawY;
+        // a press outside the field being typed in waits a frame, so that the text is committed to what was selected
+        // before the press selects something else (Kelvin 2026-12-27 「为什么浪花长度编辑不了了」)
+        boolean hold = !held && rawPresses % 1000 > 0 && focus != null && !focusRect.contains(mx, my);
+        held = hold;
+        heldX = mx;
+        heldY = my;
+        int waiting = rawPresses, lifts = rawReleases;
+        if (hold) rawPresses = rawReleases = 0;
         int presses = rawPresses % 1000;
         rightPressed = rawPresses >= 1000;
         pressed = presses > 0;
         released = rawReleases > 0;
-        down = rawDown || (pressed && !released);
+        down = !hold && (rawDown || (pressed && !released));
         if (pressed) {
             pressX = mx;
             pressY = my;
         }
-        rawPresses = 0;
-        rawReleases = 0;
+        rawPresses = hold ? waiting : 0;
+        rawReleases = hold ? lifts : 0;
         pinching = p1Down && rawDown;
         pinch = 1f;
         if (pinching) {
@@ -239,7 +250,7 @@ public final class Im extends InputAdapter {
         alt = Gdx.input.isKeyPressed(Input.Keys.ALT_LEFT) || Gdx.input.isKeyPressed(Input.Keys.ALT_RIGHT);
         blocked = modal != null || padId != null || (popupId != null && popupRect.contains(mx, my));
         focusLost = null;
-        if (pressed && focus != null && !focusRect.contains(pressX, pressY)) {
+        if (hold || pressed && focus != null && !focusRect.contains(pressX, pressY)) {
             focusLost = focus;
             lostText = buf.toString();
         }

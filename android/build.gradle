@@ -7,7 +7,7 @@ buildscript {
 }
 apply plugin: 'com.android.application'
 
-// The game's charts and tutorial travel in the APK as assets/seed/ (synced into android/seed/ each time Gradle loads
+// The game's charts, and its tutorial when packTutorial is true, travel in the APK as assets/seed/ (synced into android/seed/ each time Gradle loads
 // the project, outside build/ so that a clean in the same run keeps it); on its first start with a song the app
 // copies it to its own folder (AndroidPlatform#prepare); the game's fonts and LOST mark go along as assets/fonts/ and
 // assets/ParticleEffects/ for the preview's 实机 (the game's HUD and hit effects)
@@ -21,7 +21,10 @@ objects.newInstance(SeedFs).fs.sync {
     into 'seed/Charts'
     exclude 'Aleph-0/**', 'marsh mally/**'   // not in the Charter any more (Library.HIDDEN)
   }
-  from(new File(gameDir, 'assets/Introduction')) { into 'seed/Introduction' }
+  // 新手教程 Introduction：由 gradle.properties 的 packTutorial 决定带不带
+  if (rootProject.findProperty('packTutorial') == 'true') {
+    from(new File(gameDir, 'assets/Introduction')) { into 'seed/Introduction' }
+  }
   from(new File(gameDir, 'assets')) { include 'fonts/**', 'ParticleEffects/lost.p' }
   into seedDir
 }
@@ -54,7 +57,7 @@ android {
     minSdkVersion 26
     // 35, not 36: Android 16 ignores the landscape lock on tablets for apps that target 36
     targetSdkVersion 35
-    versionCode 8
+    versionCode 9
     versionName "$projectVersion"
   }
   compileOptions {

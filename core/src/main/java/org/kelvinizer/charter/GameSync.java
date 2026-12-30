@@ -10,15 +10,16 @@ import java.util.Map;
 
 /**
  * 「同步到游戏」（Kelvin 2026-12-23；Kelvin 2026-12-24：「放进谱面里面，单独同步一张谱，不和整个歌曲绑定」）：把正在编辑的这一张谱放进同一台
- * 设备上的游戏，这首歌的其他难度不动。只认 {@link CharterApp#GAME_VERSION}；游戏自带的、写了音符的谱面换不掉，会说明原因。
+ * 设备上的游戏，这首歌的其他难度不动。只认 {@link CharterApp#MIN_GAME_VERSION} 及以上；游戏自带的、写了音符的谱面换不掉，会说明原因。
  * The editor's 同步到游戏: hands the open chart, and only it, to the game on this device ({@link Library#packChart},
- * the game's {@code SongImporter}). Another game version cannot take it, and the game keeps its own charts with notes
+ * the game's {@code SongImporter}). An older game cannot take it, and the game keeps its own charts with notes
  * whatever is imported, so those are refused here with the reason.
  */
 final class GameSync {
     /**
-     * The charts with notes that the package of the game of {@link CharterApp#GAME_VERSION} brings itself, by song
-     * folder: every Deep and Abyss but 氷点 Deep (Kelvin 2026-12-27). Same as {@code packagedCharts} in the game's
+     * The charts with notes that the package of the game brings itself, by song folder: every Deep and Abyss,
+     * and 氷点 Shallow
+     * (Kelvin 2026-12-27; 氷点 Deep and Shallow since game 0.4.1, Kelvin 2026-12-29). Same as {@code packagedCharts} in the game's
      * build.gradle.
      */
     private static final Map<String, String> GAME_CHARTS = new HashMap<>();
@@ -29,7 +30,7 @@ final class GameSync {
         GAME_CHARTS.put("Devouring Loop", "Deep Abyss");
         GAME_CHARTS.put("𝕄𝕖𝕞𝕠𝕣𝕚𝕒 ℙ𝕝ū𝕧𝕚æ short ver", "Deep Abyss");
         GAME_CHARTS.put("My Soul", "Deep Abyss");
-        GAME_CHARTS.put("氷点", "Abyss");
+        GAME_CHARTS.put("氷点", "Shallow Deep Abyss");
     }
 
     private final CharterApp app;
@@ -45,21 +46,34 @@ final class GameSync {
     /** @return why the game cannot take this chart as {title, text}, or null when it can */
     private String[] refused() {
         String v = app.platform.gameVersion();
-        if (!CharterApp.GAME_VERSION.equals(v)) {
-            return new String[]{"无法使用该功能", "同步到游戏需要游戏 " + CharterApp.GAME_VERSION + "，"
+        if (v == null || !atLeast(v, CharterApp.MIN_GAME_VERSION)) {
+            return new String[]{"无法使用该功能", "同步到游戏需要游戏 " + CharterApp.MIN_GAME_VERSION + " 及以上，"
                 + (v == null ? "这台设备上没有找到游戏。" : "这台设备上的游戏是 " + v + "。")};
         }
         String name = Gfx.diffName(s.diff);
-        if (ownedByGame(s.song, s.diff)) {
+        if (ownedByGame(s.song, s.diff, v)) {
             return new String[]{"这张谱不能同步", "「" + s.song.name() + "」的 " + name
-                + " 是游戏自带的谱面，游戏一直用它自己的那份，同步过去也不会变。游戏里空着的难度才能放进去。"};
+                + " 是游戏自带的谱面，游戏一直用它自己的那份，同步过去也不会变。游戏里空着的难度才能放进去。如果这一张在游戏里是空的，请先装最新的游戏包。"};
         }
         if (s.doc.notes.isEmpty()) return new String[]{"这张谱还是空的", name + " 里还没有音符，写了再同步。"};
         return null;
     }
 
-    private static boolean ownedByGame(Library.Song song, Difficulty d) {
+    /** @return true when version {@code v} is {@code min} or newer, number by number (0.4.10 is newer than 0.4.9) */
+    static boolean atLeast(String v, String min) {
+        String[] a = v.trim().split("[^0-9]+");
+        String[] b = min.split("[^0-9]+");
+        for (int i = 0; i < Math.max(a.length, b.length); i++) {
+            int x = i < a.length && !a[i].isEmpty() ? Integer.parseInt(a[i]) : 0;
+            int y = i < b.length && !b[i].isEmpty() ? Integer.parseInt(b[i]) : 0;
+            if (x != y) return x > y;
+        }
+        return true;
+    }
+
+    private static boolean ownedByGame(Library.Song song, Difficulty d, String gameVersion) {
         String own = song.tutorial ? "" : GAME_CHARTS.getOrDefault(song.id, "");
+        if (song.id.equals("氷点") && !atLeast(gameVersion, "0.4.1")) own = "Abyss"; // the rest is empty in 0.4.0
         return own.contains(d.fileName().substring(0, d.fileName().length() - 5));
     }
 
